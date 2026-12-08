@@ -6,7 +6,10 @@ AGENTS.md                protected
 CLAUDE.md                protected
 .github/*                protected
 .githooks/*              protected
-checks/*                 protected
+checks/all.sh            protected
+checks/charter.sh        protected
+checks/test-gate.sh      protected
+checks/test-trust.sh     protected
 review/*                 protected
 factory/gate.sh          protected
 factory/trust.sh         protected
