@@ -1,0 +1,14 @@
+# The trust record. See charter/trust-levels.md.
+# Each rule is a path pattern and a trust level. In a pattern, * matches any text, also "/".
+charter/*                protected
+trust                    protected
+AGENTS.md                protected
+CLAUDE.md                protected
+.github/*                protected
+.githooks/*              protected
+checks/*                 protected
+review/*                 protected
+factory/gate.sh          protected
+factory/trust.sh         protected
+flake.nix                protected
+flake.lock               protected
