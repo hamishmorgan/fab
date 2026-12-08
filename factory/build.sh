@@ -5,7 +5,8 @@
 # The prompt is <run directory>/prompt.md. The script writes the transcript of the agent to
 # <run directory>/transcript.jsonl, and the new commits, from the default branch to HEAD, to
 # <run directory>/out/change.bundle. If the agent made no commits, there is no bundle.
-# Exit status: the exit status of the agent. 124 is the time limit.
+# Exit status: the exit status of the agent. 124 is the time limit. The script also writes it to
+# <run directory>/status.
 #
 # The sandbox makes the host read-only, and hides the home directories and the runtime directories of
 # users, where keys, tokens, and agent sockets are. Only the checkout, the home of the agent, the output
@@ -46,4 +47,5 @@ env -i PATH="$PATH" HOME="$run/home" TERM=dumb LANG="${LANG:-C.UTF-8}" GIT_CONFI
     exit "$status"
   ' build "${FAB_BUILD_TIMEOUT:-60m}" "$agent" "${FAB_BUILD_MODEL:-claude-opus-5-5}" "$run/prompt.md" "$run/out" \
   > "$run/transcript.jsonl" 2> "$run/agent.err" || status=$?
+echo "$status" > "$run/status"
 exit "$status"
