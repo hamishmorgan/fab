@@ -1,0 +1,28 @@
+# Charter
+
+The decisions of this fab: what good looks like. Read [Purpose](purpose.md) first. Each decision has a value, which is the rule, and a reason. Only the owner changes the charter.
+
+- [Building blocks](building-blocks.md)
+- [Change proposals](change-proposals.md)
+- [Charter first](charter-first.md)
+- [Clear writing](clear-writing.md)
+- [Code for control](code-for-control.md)
+- [Components](components.md)
+- [Cost](cost.md)
+- [Facts that can be found again](derivable-facts.md)
+- [Evergreen](evergreen.md)
+- [Honest reports](honest-reports.md)
+- [Independent review](independent-review.md)
+- [Instructions are prompts](instructions-are-prompts.md)
+- [Less is more](less-is-more.md)
+- [Overseers](overseers.md)
+- [Questions for the owner](owner-questions.md)
+- [Protected paths](protected-paths.md)
+- [Protection mechanism](protection-mechanism.md)
+- [Purpose](purpose.md)
+- [Secrets](secrets.md)
+- [Small changes](small-changes.md)
+- [Small files](small-files.md)
+- [Test first](test-first.md)
+- [Trust levels](trust-levels.md)
+- [Work from issues](work-from-issues.md)
