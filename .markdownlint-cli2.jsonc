@@ -1,0 +1,9 @@
+{
+  "config": {
+    "default": true,
+    // Each paragraph and list item is one line.
+    "MD013": false
+  },
+  // Do not lint ignored files, for example the direnv cache.
+  "gitignore": true
+}
