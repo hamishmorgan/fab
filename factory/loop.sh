@@ -15,7 +15,8 @@ while true; do
   if [[ -e "$home/pause" ]]; then
     echo "$(date -Is) paused: $home/pause exists"
   elif git fetch -q origin && git checkout -q -f --detach origin/main; then
-    factory/tick.sh || echo "$(date -Is) the tick failed with exit status $?"
+    # Keep the status first: $(date) below sets $?.
+    factory/tick.sh || { status=$?; echo "$(date -Is) the tick failed with exit status $status"; }
   else
     echo "$(date -Is) could not get the newest code"
   fi

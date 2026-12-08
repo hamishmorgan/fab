@@ -16,7 +16,8 @@ log() { echo "$(date -Is) $*" >&2; }
 
 if [[ -z "${FAB_OAUTH_TOKEN:-}" && -f "$HOME/.config/fab/env" ]]; then
   # Read the value. Do not source the file: that runs whatever it contains.
-  FAB_OAUTH_TOKEN=$(sed -n 's/^FAB_OAUTH_TOKEN=//p' "$HOME/.config/fab/env" | tail -1)
+  FAB_OAUTH_TOKEN=$(sed -n 's/^FAB_OAUTH_TOKEN=//p' "$HOME/.config/fab/env" | tail -1) \
+    || { log "cannot read $HOME/.config/fab/env"; exit 1; }
 fi
 export FAB_OAUTH_TOKEN
 
