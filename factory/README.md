@@ -9,6 +9,7 @@ The components that run the fab on a host.
 | [`gate.sh`](gate.sh) | Decides the next step for one pull request: wait, fix, merge, or send to the owner. | Change anything. |
 | [`trust.sh`](trust.sh) | Gives the trust level of a list of paths, from the trust record. | Decide what each level allows. |
 | [`build.sh`](build.sh) | Runs the builder agent in a sandbox with no GitHub credentials, and gives its commits as a bundle. | Push, or read GitHub. |
+| [`status.sh`](status.sh) | Prints, for overseers, the open pull requests of the fab with their gate steps, the open issues with the label `fab`, and the last five builder runs. | Change anything. |
 
 One pull request is in progress at a time. A pull request with the label `owner` or `blocked` waits for the owner, and does not stop other work.
 
@@ -25,4 +26,4 @@ The host needs nix, `gh` with a login that can push to the repository, and `clau
      nix develop --command factory/loop.sh
    ```
 
-The log is in `journalctl --user -u fab`. Each builder run has a directory in `~/.local/share/fab/runs/`, with the prompt, the transcript, and the clone. To pause the fab, create `~/.local/share/fab/pause`. To stop it, run `systemctl --user stop fab`.
+To see what the fab does, run `factory/status.sh`. The log is in `journalctl --user -u fab`. Each builder run has a directory in `~/.local/share/fab/runs/`, with the prompt, the transcript, the exit status of the agent, and the clone. To pause the fab, create `~/.local/share/fab/pause`. To stop it, run `systemctl --user stop fab`.
