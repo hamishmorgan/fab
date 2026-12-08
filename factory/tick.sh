@@ -191,7 +191,7 @@ done <<< "$prs"
 taken=" $(cut -d' ' -f2 <<< "$prs" | sed -n 's|^fab/||p' | tr '\n' ' ') "
 issue=$(gh issue list --state open --label fab --limit 100 --json number,labels \
   --jq '[.[] | select([.labels[].name] | index("owner") | not) | .number] | sort | .[]' |
-  while read -r n; do [[ "$taken" != *" $n "* ]] && echo "$n"; done | head -1)
+  while read -r n; do if [[ "$taken" != *" $n "* ]]; then echo "$n"; fi; done | head -1)
 if [[ -z "$issue" ]]; then
   log "no work"
   exit 0

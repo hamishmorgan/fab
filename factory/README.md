@@ -21,8 +21,9 @@ The host needs nix, `gh` with a login that can push to the repository, and `clau
 3. Start the loop as a user service:
 
    ```sh
-   systemd-run --user --unit fab --working-directory ~/.local/share/fab/repo \
+   systemd-run --user --unit fab --property SyslogIdentifier=fab \
+     --working-directory ~/.local/share/fab/repo --setenv PATH="$PATH" \
      nix develop --command factory/loop.sh
    ```
 
-The log is in `journalctl --user -u fab`. Each builder run has a directory in `~/.local/share/fab/runs/`, with the prompt, the transcript, and the clone. To pause the fab, create `~/.local/share/fab/pause`. To stop it, run `systemctl --user stop fab`.
+The log is in `journalctl --user -t fab`. Do not use `-u fab`: it misses lines from short-lived processes. Each builder run has a directory in `~/.local/share/fab/runs/`, with the prompt, the transcript, and the clone. To pause the fab, create `~/.local/share/fab/pause`. To stop it, run `systemctl --user stop fab`.
