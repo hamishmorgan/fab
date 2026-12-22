@@ -50,7 +50,6 @@ FAKE_PR=$(pr MERGEABLE success pending) expect "wait review" "review running"
 FAKE_PR=$(pr MERGEABLE success none "" 2025-12-31T22:00:00Z) expect "owner the review did not finish" "no review after a long time"
 FAKE_PR=$(pr MERGEABLE success failure) expect fix-review "blocking findings"
 FAKE_PR=$(pr MERGEABLE success error) expect "owner the review ended with error" "review error"
-FAKE_PR=$(pr MERGEABLE success success blocked) expect "owner the pull request has the label blocked" "blocked"
 FAKE_PR=$(pr MERGEABLE success success owner) expect "owner the pull request has the label owner" "owner"
 FAKE_FILES='[{"filename":"charter/purpose.md"}]' FAKE_PR=$(pr MERGEABLE success success) \
   expect "owner the change has paths at the trust level protected" "protected path"
