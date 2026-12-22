@@ -171,7 +171,7 @@ prs=$(gh pr list --state open --json number,headRefName,isCrossRepository,labels
 in_progress=0
 while read -r pr branch labels; do
   [[ -z "$pr" ]] && continue
-  [[ ",$labels," == *,owner,* || ",$labels," == *,blocked,* ]] && continue
+  [[ ",$labels," == *,owner,* ]] && continue
   step=$(factory/gate.sh "$pr")
   log "pull request #$pr ($branch): $step"
   case $step in

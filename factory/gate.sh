@@ -24,9 +24,7 @@ get() { jq -r "$1" <<< "$json"; }
 
 [[ "$(get .state)" == OPEN ]] || { echo "owner the pull request is not open"; exit 0; }
 labels=" $(get '[.labels[].name] | join(" ")') "
-for label in blocked owner; do
-  [[ "$labels" == *" $label "* ]] && { echo "owner the pull request has the label $label"; exit 0; }
-done
+[[ "$labels" == *" owner "* ]] && { echo "owner the pull request has the label owner"; exit 0; }
 [[ "$(get .isDraft)" == true ]] && { echo "owner the pull request is a draft"; exit 0; }
 
 age=$((now - $(date -d "$(get '.commits | last | .committedDate')" +%s)))

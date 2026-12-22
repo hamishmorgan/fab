@@ -11,7 +11,7 @@ The components that run the fab on a host.
 | [`build.sh`](build.sh) | Runs the builder agent in a sandbox with no GitHub credentials, and gives its commits as a bundle. | Push, or read GitHub. |
 | [`status.sh`](status.sh) | Prints, for overseers, the open pull requests of the fab with their gate steps, the open issues with the label `fab`, and the last five builder runs. | Change anything. |
 
-One pull request is in progress at a time. A pull request with the label `owner` or `blocked` waits for the owner, and does not stop other work.
+One pull request is in progress at a time. A pull request with the label `owner` waits for the owner, and does not stop other work.
 
 ## Run the fab
 

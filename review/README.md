@@ -8,8 +8,6 @@ The workflow [`review.yml`](../.github/workflows/review.yml) runs the review for
 
 The goal is the `## Goal` section of the pull request description. The reviewer does not get the rest of the description, because it contains the conclusions of the maker.
 
-After five reviews with blocking findings, the workflow adds the label `blocked`, and the owner decides.
-
 The workflow needs the secret `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`, in the environment `review`. That environment allows only `main`, so a workflow on a branch cannot read the token. Pull requests from forks get no review.
 
 To review a change before you push, check out its head, and run:

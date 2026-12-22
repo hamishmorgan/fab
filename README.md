@@ -30,4 +30,3 @@ The [charter](charter/README.md) says what good looks like. It is the source of 
 | --- | --- |
 | `fab` | Work for the fab. |
 | `owner` | Work that waits for the owner: a question, a change to a protected path, or a failure that the fab cannot fix. |
-| `blocked` | A pull request with blocking findings in five reviews. The owner decides. |
