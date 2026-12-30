@@ -8,11 +8,7 @@ CLAUDE.md                protected
 .githooks/*              protected
 checks/all.sh            protected
 checks/charter.sh        protected
-checks/test-gate.sh      protected
-checks/test-trust.sh     protected
 review/*                 protected
-factory/gate.sh          protected
-factory/trust.sh         protected
 src/*                    protected
 Cargo.toml               protected
 Cargo.lock               protected

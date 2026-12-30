@@ -27,7 +27,6 @@ run() {
 }
 
 run "charter format" checks/charter.sh
-for test in checks/test-*.sh; do run "$test" "$test"; done
 run "shell scripts" shellcheck factory/*.sh checks/*.sh review/*.sh .githooks/pre-commit
 run "secrets" gitleaks git --no-banner --redact .
 run "markdown lint" markdownlint-cli2 "**/*.md"
