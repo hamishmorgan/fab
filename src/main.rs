@@ -1,6 +1,6 @@
 //! `fab`: the command-line interface that controls the store of the fab. Each command prints JSON.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use fab::{Store, decision, event, task};
 use serde::Serialize;
@@ -136,10 +136,8 @@ fn default_store() -> Result<PathBuf> {
     let home = match std::env::var_os("FAB_HOME") {
         Some(home) => PathBuf::from(home),
         None => {
-            let Some(user_home) = std::env::var_os("HOME") else {
-                anyhow::bail!("set FAB_HOME, FAB_STORE, or HOME");
-            };
-            PathBuf::from(user_home).join(".local/share/fab")
+            PathBuf::from(std::env::var_os("HOME").context("set FAB_HOME, FAB_STORE, or HOME")?)
+                .join(".local/share/fab")
         }
     };
     Ok(home.join("store.db"))
