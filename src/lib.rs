@@ -5,7 +5,9 @@
 
 pub mod decision;
 pub mod event;
+pub mod gate;
 pub mod store;
 pub mod task;
+pub mod trust;
 
 pub use store::Store;
