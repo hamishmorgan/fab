@@ -12,4 +12,4 @@ An agent does not find its own mistakes reliably, and its report about its own w
 
 A maker that controls its own reviews stops them early. Code does not stop early, and a record that the maker does not write is evidence. A reason in the change lets a new reviewer judge a disagreement without the earlier findings.
 
-A reviewer can nearly always find an improvement. If improvements block, reviews do not end, and the scope of the change grows. So only defects block, and other findings become new issues.
+A reviewer can nearly always find an improvement. If improvements block, reviews do not end, and the scope of the change grows. So only defects block, and other findings become new tasks.

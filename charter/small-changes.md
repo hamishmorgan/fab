@@ -2,7 +2,7 @@
 
 ## Value
 
-Each change has one subject, and is as small as its subject allows. Each commit is one logical step. A change does not grow to fix other problems: they become new issues.
+Each change has one subject, and is as small as its subject allows. Each commit is one logical step. A change does not grow to fix other problems: they become new tasks.
 
 ## Reason
 
