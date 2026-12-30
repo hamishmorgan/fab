@@ -25,4 +25,4 @@ The decisions of this fab: what good looks like. Read [Purpose](purpose.md) firs
 - [Small files](small-files.md)
 - [Test first](test-first.md)
 - [Trust levels](trust-levels.md)
-- [Work from issues](work-from-issues.md)
+- [Work from tasks](work-from-tasks.md)
