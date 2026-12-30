@@ -1,4 +1,11 @@
 //! The gate: the next step for one pull request of the fab. It decides, and changes nothing.
+//!
+//! The builder is the agent that made the change. Questions for the owner are decisions in the
+//! store, not labels, so the gate reads no labels.
+//!
+//! One merge at a time, and the step [`Step::Update`], make a merge queue: each change merges only
+//! after the checks and the review pass on top of the newest default branch. GitHub has a merge
+//! queue, but it is not offered for private repositories that a personal account owns.
 
 use crate::trust::Level;
 
@@ -29,16 +36,20 @@ pub enum Mergeable {
 pub struct PullRequest {
     pub open: bool,
     pub merged: bool,
+    pub draft: bool,
     pub mergeable: Mergeable,
     /// The default branch has commits that the pull request does not have.
     pub behind: bool,
     pub checks: Outcome,
     pub review: Outcome,
-    /// The trust level of the paths that the pull request changes, from the trust record on the
-    /// default branch.
+    /// The trust level of the paths that the pull request changes, also the old paths of renamed
+    /// files, from the trust record on the default branch.
     pub level: Level,
-    /// The owner answered a decision that approves this pull request.
-    pub approved: bool,
+    /// The newest commit of the pull request.
+    pub head: String,
+    /// The commit that the owner approved in a decision, if any. An approval counts only for that
+    /// commit: any later commit, also a commit from [`Step::Update`], needs a new approval.
+    pub approved: Option<String>,
     /// The seconds since the newest commit of the pull request.
     pub age: u64,
 }
@@ -52,15 +63,14 @@ pub enum Step {
     Closed,
     /// Nothing to do until a result comes. The text says what the step waits for.
     Wait(&'static str),
-    /// The checks failed: the session fixes the change.
+    /// The checks failed: the builder fixes the change.
     FixChecks,
-    /// The review has blocking findings: the session fixes the change.
+    /// The review has blocking findings: the builder fixes the change.
     FixReview,
-    /// The change conflicts with the default branch: the session rebases it.
+    /// The change conflicts with the default branch: the builder rebases it.
     FixConflict,
     /// The change is behind the default branch: code updates the branch, and the checks and the
-    /// review run again on the result. A change merges only when it was checked on top of the
-    /// newest default branch.
+    /// review run again on the result.
     Update,
     /// The change needs the owner: a decision. The text is the reason.
     Owner(&'static str),
@@ -77,6 +87,9 @@ pub fn step(pr: &PullRequest) -> Step {
     }
     if !pr.open {
         return Step::Closed;
+    }
+    if pr.draft {
+        return Step::Owner("the pull request is a draft");
     }
     if pr.mergeable == Mergeable::Conflicting {
         return Step::FixConflict;
@@ -98,7 +111,7 @@ pub fn step(pr: &PullRequest) -> Step {
         Outcome::Failure => return Step::FixReview,
         Outcome::Error => return Step::Owner("the review ended with an error"),
     }
-    if pr.level == Level::Protected && !pr.approved {
+    if pr.level == Level::Protected && pr.approved.as_deref() != Some(pr.head.as_str()) {
         return Step::Owner("the change has paths at the trust level protected");
     }
     if pr.behind {
@@ -119,12 +132,14 @@ mod tests {
         PullRequest {
             open: true,
             merged: false,
+            draft: false,
             mergeable: Mergeable::Yes,
             behind: false,
             checks: Outcome::Success,
             review: Outcome::Success,
             level: Level::Standard,
-            approved: false,
+            head: "b".to_string(),
+            approved: None,
             age: 0,
         }
     }
@@ -147,7 +162,15 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_goes_back_to_the_session_first() {
+    fn a_draft_goes_to_the_owner() {
+        assert_eq!(
+            with(|pr| pr.draft = true),
+            Step::Owner("the pull request is a draft")
+        );
+    }
+
+    #[test]
+    fn a_conflict_goes_back_to_the_builder_first() {
         assert_eq!(
             with(|pr| {
                 pr.mergeable = Mergeable::Conflicting;
@@ -207,18 +230,18 @@ mod tests {
     }
 
     #[test]
-    fn a_protected_change_needs_the_approval_of_the_owner() {
-        let protected = |approved: bool| {
+    fn a_protected_change_needs_the_approval_of_the_owner_for_its_newest_commit() {
+        let protected = |approved: Option<&str>| {
             with(|pr| {
                 pr.level = Level::Protected;
-                pr.approved = approved;
+                pr.approved = approved.map(str::to_string);
             })
         };
-        assert_eq!(
-            protected(false),
-            Step::Owner("the change has paths at the trust level protected")
-        );
-        assert_eq!(protected(true), Step::Merge);
+        let owner = Step::Owner("the change has paths at the trust level protected");
+        assert_eq!(protected(None), owner);
+        assert_eq!(protected(Some("b")), Step::Merge);
+        // An approval of an older commit does not count for the newest commit.
+        assert_eq!(protected(Some("a")), owner);
     }
 
     #[test]

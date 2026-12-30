@@ -42,7 +42,8 @@ impl Record {
     }
 
     /// The level of a change: the highest level of its paths. A path that no rule matches is
-    /// standard.
+    /// standard. The paths of a change include the old path of each renamed file, so that a rename
+    /// out of a protected path is protected.
     pub fn level<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Level {
         let mut highest = Level::Standard;
         for path in paths {
@@ -74,7 +75,7 @@ fn matches(pattern: &str, path: &str) -> bool {
             None => return false,
         }
     }
-    rest.len() >= last.len() && rest.ends_with(last)
+    rest.ends_with(last)
 }
 
 #[cfg(test)]
