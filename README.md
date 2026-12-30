@@ -13,11 +13,11 @@ The [charter](charter/README.md) says what good looks like. It is the source of 
 
 ## The command `fab`
 
-The command `fab` controls the store: one SQLite file with the tasks, the decisions, and the events of the fab. Each change records an event with its actor, and nothing changes or deletes an event. Each command prints JSON. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Set `FAB_ACTOR` to name who runs the commands, for example an overseer agent.
+The command `fab` controls the store: one SQLite file with the tasks, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. The command `fab` does not run agents, take work from issues, or merge changes. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Set `FAB_ACTOR` to name who runs the commands, for example an overseer agent.
 
 The loop takes its work from issues, not from the store.
 
-Beads is an established tool that could replace the store. The fab does not use it, because the fab needs its own records, such as objectives and routines, and one writer that checks each change.
+Beads is an established tool that could replace the store. The fab does not use it, because the fab needs one writer that checks each change and records an event in the same transaction.
 
 ## Layout
 

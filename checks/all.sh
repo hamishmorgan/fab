@@ -8,6 +8,9 @@ missing=()
 for tool in markdownlint-cli2 shellcheck jq gitleaks cargo; do
   command -v "$tool" > /dev/null || missing+=("$tool")
 done
+for tool in fmt clippy; do
+  cargo "$tool" --version > /dev/null 2>&1 || missing+=("cargo $tool")
+done
 if ((${#missing[@]})); then
   if [[ -z "${IN_NIX_SHELL:-}" ]] && command -v nix > /dev/null; then
     exec nix --extra-experimental-features "nix-command flakes" develop --command "$0" "$@"

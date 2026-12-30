@@ -1,8 +1,7 @@
 //! The core of the fab: the store, and the records in it.
 //!
 //! Only this library writes the store. Each change is one transaction that also records an
-//! [`event`]. The command-line interface, and later the controller and the UI, call this library.
-//! Sessions never call it: they send requests to the controller.
+//! [`event`]. The command `fab` calls this library.
 
 pub mod decision;
 pub mod event;

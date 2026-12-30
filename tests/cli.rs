@@ -213,6 +213,7 @@ fn each_change_records_an_event_with_its_actor() {
         ]
     );
     assert_eq!(events[0]["data"]["title"], "One");
+    assert_eq!(events[0]["data"]["body"], "");
     assert_eq!(events[2]["data"]["answer"], "Because.");
 }
 
@@ -244,14 +245,6 @@ fn events_cannot_be_changed_or_deleted() {
     );
     assert!(db.execute("DELETE FROM events", []).is_err());
     assert_eq!(fab.ok(&["events"])[0]["actor"], "tester");
-}
-
-#[test]
-fn a_store_can_be_opened_again() {
-    let fab = Fab::new();
-    fab.ok(&["task", "add", "--title", "One"]);
-    fab.ok(&["task", "add", "--title", "Two"]);
-    assert_eq!(ids(&fab.ok(&["task", "list"])), vec![1, 2]);
 }
 
 #[test]

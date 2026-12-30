@@ -1,13 +1,13 @@
-//! `fab`: the command-line interface that controls the fab. Each command prints JSON.
+//! `fab`: the command-line interface that controls the store of the fab. Each command prints JSON.
 
 use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use fab::{Store, decision, event, task};
 use serde::Serialize;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(about = "Controls the fab. Each command prints JSON.")]
+#[command(about = "Controls the store of the fab. Each command prints JSON.")]
 struct Cli {
     /// The store. The default is store.db in $FAB_HOME, or in ~/.local/share/fab.
     #[arg(long, env = "FAB_STORE", global = true)]
@@ -54,19 +54,12 @@ enum TaskCommand {
     /// List tasks, oldest first.
     List {
         #[arg(long, value_enum, default_value = "open")]
-        state: State,
+        state: task::States,
     },
     /// Show a task and its decisions.
     Show { id: i64 },
     /// Mark an open task as done.
     Done { id: i64 },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum State {
-    Open,
-    Done,
-    All,
 }
 
 #[derive(Subcommand)]
@@ -110,14 +103,7 @@ fn run(cli: Cli) -> Result<()> {
                 body,
                 parent,
             } => print(&task::add(&mut store, actor, &title, &body, parent)?),
-            TaskCommand::List { state } => {
-                let states = match state {
-                    State::Open => task::States::Open,
-                    State::Done => task::States::Done,
-                    State::All => task::States::All,
-                };
-                print(&task::list(&store, states)?)
-            }
+            TaskCommand::List { state } => print(&task::list(&store, state)?),
             TaskCommand::Show { id } => print(&task::show(&store, id)?),
             TaskCommand::Done { id } => print(&task::done(&mut store, actor, id)?),
         },

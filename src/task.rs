@@ -28,7 +28,7 @@ pub struct Details {
 }
 
 /// Which tasks to list.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum States {
     Open,
     Done,
@@ -59,7 +59,7 @@ pub fn add(
             actor,
             "task.added",
             &subject(task.id),
-            &json!({"title": title, "parent": parent}),
+            &json!({"title": title, "body": body, "parent": parent}),
         )?;
         Ok(task)
     })
@@ -91,7 +91,7 @@ pub fn list(store: &Store, states: States) -> Result<Vec<Task>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// A task, and the decisions that it asked for.
+/// Shows a task.
 pub fn show(store: &Store, id: i64) -> Result<Details> {
     Ok(Details {
         task: get_in(store.conn(), id)?,
@@ -99,8 +99,7 @@ pub fn show(store: &Store, id: i64) -> Result<Details> {
     })
 }
 
-/// The name of a task in events.
-pub(crate) fn subject(id: i64) -> String {
+fn subject(id: i64) -> String {
     format!("task/{id}")
 }
 

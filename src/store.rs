@@ -35,7 +35,8 @@ CREATE TABLE events (
   data TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX events_subject ON events (subject, id);
--- Events are the receipts of the fab, so nothing changes or deletes them.
+-- Events are the receipts of the fab, so the store refuses to change or delete them. This stops
+-- mistakes, not a person who edits the file directly.
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events cannot be changed'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
@@ -57,7 +58,7 @@ impl Store {
         }
         let mut conn =
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        // Several processes use the store at the same time: the controller, and each command.
+        // Several processes can use the store at the same time, for example parallel `fab` commands.
         conn.busy_timeout(Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;

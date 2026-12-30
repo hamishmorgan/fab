@@ -21,7 +21,7 @@ pub struct Event {
 }
 
 /// Which events to read.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Filter {
     pub subject: Option<String>,
     /// Only events with a larger id. A reader that polls gives the last id it read.
