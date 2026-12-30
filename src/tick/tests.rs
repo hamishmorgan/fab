@@ -1,0 +1,410 @@
+//! Tests of the tick, with a fake forge and a fake runner.
+
+use super::*;
+use crate::gate::{Mergeable, Outcome};
+use crate::trust::Level;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+#[derive(Default)]
+struct FakeForge {
+    prs: RefCell<HashMap<i64, gate::PullRequest>>,
+    /// The result of the next push for each task.
+    pushes: RefCell<HashMap<i64, String>>,
+    opened: RefCell<Vec<(String, String, String)>>,
+    comments: RefCell<Vec<(i64, String)>>,
+    updated: RefCell<Vec<i64>>,
+    merged: RefCell<Vec<i64>>,
+}
+
+impl Forge for FakeForge {
+    fn pull_request(&self, number: i64) -> Result<gate::PullRequest> {
+        // A pull request that the test did not set waits for its checks.
+        Ok(self.prs.borrow().get(&number).cloned().unwrap_or_else(|| {
+            let mut pr = clean("new");
+            pr.checks = Outcome::Pending;
+            pr
+        }))
+    }
+    fn push(&self, run: &Run, _branch: &str) -> Result<Option<String>> {
+        Ok(self.pushes.borrow_mut().remove(&run.task))
+    }
+    fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64> {
+        let mut opened = self.opened.borrow_mut();
+        opened.push((branch.into(), title.into(), body.into()));
+        Ok(100 + opened.len() as i64)
+    }
+    fn comment(&self, number: i64, body: &str) -> Result<()> {
+        self.comments.borrow_mut().push((number, body.into()));
+        Ok(())
+    }
+    fn update(&self, number: i64) -> Result<()> {
+        self.updated.borrow_mut().push(number);
+        Ok(())
+    }
+    fn merge(&self, number: i64) -> Result<()> {
+        self.merged.borrow_mut().push(number);
+        Ok(())
+    }
+    fn feedback(&self, number: i64, step: &Step) -> Result<String> {
+        Ok(format!("feedback for #{number}: {step:?}"))
+    }
+}
+
+struct Started {
+    run: i64,
+    task: i64,
+    resume: bool,
+    prompt: String,
+}
+
+#[derive(Default)]
+struct FakeRunner {
+    started: RefCell<Vec<Started>>,
+    /// The runs that ended, with their results.
+    ended: RefCell<HashMap<i64, (Option<i64>, Output)>>,
+}
+
+impl Runner for FakeRunner {
+    fn start(&self, run: &Run, _agent_session: &str, resume: bool, prompt: &str) -> Result<()> {
+        self.started.borrow_mut().push(Started {
+            run: run.id,
+            task: run.task,
+            resume,
+            prompt: prompt.into(),
+        });
+        Ok(())
+    }
+    fn state(&self, run: &Run) -> Result<RunState> {
+        Ok(match self.ended.borrow_mut().remove(&run.id) {
+            Some((exit, output)) => RunState::Ended(exit, output),
+            None => RunState::Running,
+        })
+    }
+    fn new_session(&self) -> Result<String> {
+        Ok("agent-session".into())
+    }
+}
+
+struct Fab {
+    _dir: tempfile::TempDir,
+    store: Store,
+    forge: FakeForge,
+    runner: FakeRunner,
+    slots: usize,
+}
+
+impl Fab {
+    fn new() -> Fab {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("store.db")).unwrap();
+        Fab {
+            _dir: dir,
+            store,
+            forge: FakeForge::default(),
+            runner: FakeRunner::default(),
+            slots: 2,
+        }
+    }
+
+    fn add(&mut self, title: &str) -> i64 {
+        task::add(&mut self.store, "owner", title, "The body.", None)
+            .unwrap()
+            .id
+    }
+
+    fn tick(&mut self) {
+        tick(
+            &mut self.store,
+            &self.forge,
+            &self.runner,
+            &Settings { slots: self.slots },
+        )
+        .unwrap();
+    }
+
+    /// Ends the newest run of `task`, with `push` as the head that its commits make.
+    fn end(&self, task: i64, push: Option<&str>, output: Output) {
+        let run = self
+            .runner
+            .started
+            .borrow()
+            .iter()
+            .rev()
+            .find(|s| s.task == task)
+            .unwrap()
+            .run;
+        if let Some(head) = push {
+            self.forge.pushes.borrow_mut().insert(task, head.into());
+        }
+        self.runner
+            .ended
+            .borrow_mut()
+            .insert(run, (Some(0), output));
+    }
+
+    fn report(text: &str) -> Output {
+        Output {
+            report: text.into(),
+            ..Output::default()
+        }
+    }
+
+    fn starts(&self) -> usize {
+        self.runner.started.borrow().len()
+    }
+
+    fn last_prompt(&self) -> String {
+        self.runner.started.borrow().last().unwrap().prompt.clone()
+    }
+
+    fn open_decisions(&self) -> Vec<decision::Decision> {
+        decision::list(&self.store, false).unwrap()
+    }
+
+    fn answer_last(&mut self, answer: &str) {
+        let id = self.open_decisions().last().unwrap().id;
+        decision::answer(&mut self.store, "owner", id, answer).unwrap();
+    }
+
+    /// Gives task 1 a pull request in the state that `change` makes from a clean one.
+    fn with_pr(&mut self, change: impl FnOnce(&mut gate::PullRequest)) -> i64 {
+        let task = self.add("One");
+        self.tick();
+        self.end(task, Some("h1"), Fab::report("Done."));
+        self.tick();
+        let mut pr = clean("h1");
+        change(&mut pr);
+        self.forge.prs.borrow_mut().insert(101, pr);
+        task
+    }
+}
+
+fn clean(head: &str) -> gate::PullRequest {
+    gate::PullRequest {
+        open: true,
+        merged: false,
+        draft: false,
+        mergeable: Mergeable::Yes,
+        behind: false,
+        checks: Outcome::Success,
+        review: Outcome::Success,
+        level: Level::Standard,
+        head: head.into(),
+        approved: None,
+        age: 0,
+    }
+}
+
+#[test]
+fn a_tick_starts_open_tasks_up_to_the_slots() {
+    let mut fab = Fab::new();
+    fab.add("One");
+    fab.add("Two");
+    fab.add("Three");
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    let started = fab.runner.started.borrow();
+    assert!(!started[0].resume);
+    assert!(started[0].prompt.contains("## Task 1: One"));
+    assert!(started[0].prompt.contains("The body."));
+    drop(started);
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "running tasks start no second run");
+}
+
+#[test]
+fn the_commits_of_a_run_open_a_pull_request_with_the_goal() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, Some("h1"), Fab::report("## Done\n\nI did it."));
+    fab.tick();
+    let opened = fab.forge.opened.borrow();
+    assert_eq!(opened.len(), 1);
+    let (branch, title, body) = &opened[0];
+    assert_eq!(branch, "fab/task-1");
+    assert_eq!(title, "One");
+    assert!(body.starts_with("## Goal\n\nTask 1: One\n\nThe body."));
+    assert!(
+        body.contains("### Done"),
+        "the report cannot end the goal: {body}"
+    );
+    drop(opened);
+    let session = session::get(&fab.store, task).unwrap().unwrap();
+    assert_eq!(session.pr, Some(101));
+}
+
+#[test]
+fn a_run_without_commits_asks_the_owner_and_resumes_with_the_answer() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, None, Fab::report("I could not."));
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert!(open[0].question.contains("I could not."));
+    fab.tick();
+    assert_eq!(fab.starts(), 1, "a task waits for its decision");
+
+    fab.answer_last("Try harder.");
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    let started = fab.runner.started.borrow();
+    assert!(started[1].resume);
+    assert!(started[1].prompt.contains("Try harder."));
+    drop(started);
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "an answer is given once");
+}
+
+#[test]
+fn a_builder_can_add_tasks_and_ask_a_decision() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    let output: Output = serde_json::from_str(
+        r#"{"report": "Asked.", "tasks": [{"title": "Two", "body": "More."}],
+            "decision": {"question": "Which?", "options": ["a", "b"], "recommendation": "a"}}"#,
+    )
+    .unwrap();
+    fab.end(task, None, output);
+    fab.tick();
+    let tasks = task::list(&fab.store, task::States::Open).unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[1].parent, Some(task));
+    let events = event::list(
+        &fab.store,
+        &event::Filter {
+            subject: Some("task/2".into()),
+            after: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(events[0].actor, "builder/task-1");
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].question, "Which?");
+    assert_eq!(open[0].options, vec!["a", "b"]);
+}
+
+#[test]
+fn a_builder_that_only_adds_tasks_splits_its_task() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    let output: Output =
+        serde_json::from_str(r#"{"tasks": [{"title": "Two"}, {"title": "Three"}]}"#).unwrap();
+    fab.end(task, None, output);
+    fab.tick();
+    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "done");
+    assert_eq!(fab.open_decisions().len(), 0);
+}
+
+#[test]
+fn failed_checks_resume_the_builder_once_for_each_commit() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    assert!(fab.last_prompt().contains("feedback for #101: FixChecks"));
+    assert!(fab.runner.started.borrow()[1].resume);
+
+    // The builder stops with no new commit: the owner decides.
+    fab.end(task, None, Fab::report("No idea."));
+    fab.tick();
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    assert_eq!(fab.open_decisions().len(), 1);
+
+    // After the answer, the builder resumes, and the tick can ask again.
+    fab.answer_last("Look at the log.");
+    fab.tick();
+    assert_eq!(fab.starts(), 3);
+    fab.end(task, None, Fab::report("Still no idea."));
+    fab.tick();
+    assert_eq!(fab.open_decisions().len(), 1);
+}
+
+#[test]
+fn a_new_commit_gets_new_feedback() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.review = Outcome::Failure);
+    fab.tick();
+    fab.end(task, Some("h2"), Fab::report("Fixed."));
+    // The push changes the head of the pull request, and the new commit fails the review too.
+    fab.forge.prs.borrow_mut().insert(101, {
+        let mut pr = clean("h2");
+        pr.review = Outcome::Failure;
+        pr
+    });
+    fab.tick();
+    assert_eq!(fab.forge.comments.borrow().len(), 1);
+    assert_eq!(fab.starts(), 3);
+    assert!(fab.last_prompt().contains("FixReview"));
+}
+
+#[test]
+fn a_protected_change_merges_after_the_owner_approves_its_commit() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "the tick asks once");
+    assert_eq!(open[0].kind, "approval");
+    assert_eq!(open[0].head.as_deref(), Some("h1"));
+    assert!(fab.forge.merged.borrow().is_empty());
+
+    fab.answer_last("merge");
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![101]);
+    assert_eq!(fab.starts(), 1, "an approval does not resume the builder");
+}
+
+#[test]
+fn other_answers_to_an_approval_go_to_the_builder() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    fab.answer_last("Rename the file first.");
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    assert!(fab.last_prompt().contains("Rename the file first."));
+    assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn a_change_behind_the_default_branch_is_updated() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.behind = true);
+    fab.tick();
+    assert_eq!(*fab.forge.updated.borrow(), vec![101]);
+    assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn one_change_merges_in_each_tick() {
+    let mut fab = Fab::new();
+    let one = fab.add("One");
+    let two = fab.add("Two");
+    fab.tick();
+    fab.end(one, Some("h1"), Fab::report("Done."));
+    fab.end(two, Some("h2"), Fab::report("Done."));
+    fab.tick();
+    fab.forge.prs.borrow_mut().insert(101, clean("h1"));
+    fab.forge.prs.borrow_mut().insert(102, clean("h2"));
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![101]);
+}
+
+#[test]
+fn a_merged_pull_request_finishes_its_task() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.merged = true);
+    fab.tick();
+    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "done");
+    fab.tick();
+    assert_eq!(fab.starts(), 1);
+}

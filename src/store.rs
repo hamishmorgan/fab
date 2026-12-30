@@ -7,7 +7,8 @@ use std::time::Duration;
 
 /// The schema, one step for each version. A store at version `n` has the first `n` steps. Add a
 /// step to change the schema; never change a step that exists, because stores already have it.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE tasks (
   id INTEGER PRIMARY KEY,
   parent INTEGER REFERENCES tasks (id),
@@ -41,7 +42,40 @@ CREATE TRIGGER events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events cannot be changed'); END;
 CREATE TRIGGER events_no_delete BEFORE DELETE ON events
   BEGIN SELECT RAISE(ABORT, 'events cannot be deleted'); END;
-"#];
+"#,
+    r#"
+-- An approval is a decision that the owner answers with 'merge' to approve one commit. The answer
+-- to any other decision goes to the builder.
+ALTER TABLE decisions ADD COLUMN kind TEXT NOT NULL DEFAULT 'question'
+  CHECK (kind IN ('question', 'approval'));
+-- The commit that the decision is about, for an approval.
+ALTER TABLE decisions ADD COLUMN head TEXT;
+-- When the tick gave the answer to the builder, or used it.
+ALTER TABLE decisions ADD COLUMN delivered_at TEXT;
+-- The agent session that builds a task, and its pull request.
+CREATE TABLE sessions (
+  task INTEGER PRIMARY KEY REFERENCES tasks (id),
+  agent_session TEXT NOT NULL,
+  pr INTEGER,
+  -- The commit of the pull request that the builder last got feedback about.
+  fed_head TEXT,
+  -- The commit that the owner approved.
+  approved_head TEXT,
+  -- The commit that the tick last asked the owner about.
+  asked_head TEXT
+);
+-- One run of the builder: one start or resume of its agent session.
+CREATE TABLE runs (
+  id INTEGER PRIMARY KEY,
+  task INTEGER NOT NULL REFERENCES tasks (id),
+  reason TEXT NOT NULL,
+  started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  ended_at TEXT,
+  exit INTEGER
+);
+CREATE INDEX runs_open ON runs (ended_at);
+"#,
+];
 
 /// An open store.
 pub struct Store {

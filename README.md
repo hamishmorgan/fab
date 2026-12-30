@@ -13,7 +13,7 @@ The [charter](charter/README.md) says what good looks like. It is the source of 
 
 ## The command `fab`
 
-The command `fab` controls the store: one SQLite file with the tasks, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. The command `fab` does not run agents or merge changes, and the loop takes its work from issues, not from the store. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Set `FAB_ACTOR` to name who runs the commands, for example an overseer agent.
+The command `fab` controls the store: one SQLite file with the tasks, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. `fab tick` does one pass of the fab: it starts a builder in a sandbox for each open task, up to the number of sessions, and moves the pull request of each task through the gate. A builder owns its pull request: the tick resumes it with the failures of the checks and the findings of the review. The tick merges one pull request in each pass. The builder needs the token of the agent in `FAB_OAUTH_TOKEN`, or in `~/.config/fab/env`. The loop does not run `fab tick`, and takes its work from issues. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Set `FAB_ACTOR` to name who runs the commands, for example an overseer agent.
 
 Beads is an established tool that could replace the store. The fab does not use it, because the fab needs one writer that checks each change and records an event in the same transaction.
 
@@ -26,7 +26,7 @@ Beads is an established tool that could replace the store. The fab does not use 
 | `factory/` | The loop, the builder, and the gate. |
 | `review/` | The review. |
 | `checks/` | The checks. |
-| `src/`, `Cargo.toml` | The library that is the only writer of the store, and the command `fab`. |
+| `src/`, `Cargo.toml` | The library: the store and its only writer, the trust record, the gate, and the tick, which runs builders in sandboxes and merges their pull requests. Also the command `fab`. |
 | `tests/` | The tests of the command `fab`. |
 | `.github/` | The workflows that run the checks and the review. |
 | `.githooks/` | The secret check before each commit. |

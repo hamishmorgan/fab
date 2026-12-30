@@ -15,5 +15,10 @@ factory/gate.sh          protected
 factory/trust.sh         protected
 src/gate.rs              protected
 src/trust.rs             protected
+src/lib.rs               protected
+src/tick.rs              protected
+src/tick/*               protected
+src/github.rs            protected
+src/sandbox.rs           protected
 flake.nix                protected
 flake.lock               protected

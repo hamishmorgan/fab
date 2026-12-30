@@ -1,13 +1,16 @@
-//! `fab`: the command-line interface that controls the store of the fab. Each command prints JSON.
+//! `fab`: the command-line interface that controls the fab. Each command prints JSON.
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use fab::{Store, decision, event, task};
+use fab::github::GitHub;
+use fab::layout::{self, Layout};
+use fab::sandbox::Sandbox;
+use fab::{Store, decision, event, task, tick};
 use serde::Serialize;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(about = "Controls the store of the fab. Each command prints JSON.")]
+#[command(about = "Controls the fab. Each command prints JSON.")]
 struct Cli {
     /// The store. The default is store.db in $FAB_HOME, or in ~/.local/share/fab.
     #[arg(long, env = "FAB_STORE", global = true)]
@@ -35,6 +38,22 @@ enum Command {
         /// Only events with a larger id.
         #[arg(long)]
         after: Option<i64>,
+    },
+    /// Run one tick: end the runs that finished, and take the next step for each open task.
+    /// Prints the events of the tick.
+    Tick {
+        /// The repository on GitHub, as owner/name.
+        #[arg(long, env = "FAB_REPO")]
+        repo: String,
+        /// The most builder runs at the same time.
+        #[arg(long, env = "FAB_SESSIONS", default_value_t = 2)]
+        sessions: usize,
+        /// The model of the builders.
+        #[arg(long, env = "FAB_BUILD_MODEL", default_value = "claude-opus-5-5")]
+        model: String,
+        /// The time limit of one run, as for timeout(1).
+        #[arg(long, env = "FAB_BUILD_TIMEOUT", default_value = "60m")]
+        timeout: String,
     },
 }
 
@@ -129,18 +148,59 @@ fn run(cli: Cli) -> Result<()> {
         Command::Events { subject, after } => {
             print(&event::list(&store, &event::Filter { subject, after })?)
         }
+        Command::Tick {
+            repo,
+            sessions,
+            model,
+            timeout,
+        } => {
+            let all = event::Filter {
+                subject: None,
+                after: None,
+            };
+            let before = event::list(&store, &all)?.last().map(|e| e.id);
+            let home = layout::default_home().context("set FAB_HOME or HOME")?;
+            let layout = Layout { home };
+            let forge = GitHub::new(&repo, &layout)?;
+            let runner = Sandbox {
+                layout,
+                agent: fab::sandbox::which("claude")?,
+                token: token()?,
+                model,
+                timeout,
+            };
+            let settings = tick::Settings { slots: sessions };
+            tick::tick(&mut store, &forge, &runner, &settings)?;
+            let after = event::Filter {
+                subject: None,
+                after: before,
+            };
+            print(&event::list(&store, &after)?)
+        }
     }
 }
 
 fn default_store() -> Result<PathBuf> {
-    let home = match std::env::var_os("FAB_HOME") {
-        Some(home) => PathBuf::from(home),
-        None => {
-            PathBuf::from(std::env::var_os("HOME").context("set FAB_HOME, FAB_STORE, or HOME")?)
-                .join(".local/share/fab")
-        }
-    };
-    Ok(home.join("store.db"))
+    Ok(layout::default_home()
+        .context("set FAB_HOME, FAB_STORE, or HOME")?
+        .join("store.db"))
+}
+
+/// The subscription token of the builders: `$FAB_OAUTH_TOKEN`, or the line `FAB_OAUTH_TOKEN=` in
+/// `~/.config/fab/env`. The file is read as data, not run.
+fn token() -> Result<String> {
+    if let Ok(token) = std::env::var("FAB_OAUTH_TOKEN") {
+        return Ok(token);
+    }
+    let home = std::env::var_os("HOME").context("set HOME or FAB_OAUTH_TOKEN")?;
+    let file = PathBuf::from(home).join(".config/fab/env");
+    let text = std::fs::read_to_string(&file)
+        .with_context(|| format!("set FAB_OAUTH_TOKEN, or put it in {}", file.display()))?;
+    text.lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("FAB_OAUTH_TOKEN="))
+        .map(str::to_string)
+        .with_context(|| format!("{} has no line FAB_OAUTH_TOKEN=", file.display()))
 }
 
 fn print(value: &impl Serialize) -> Result<()> {

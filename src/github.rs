@@ -1,0 +1,370 @@
+//! The forge on GitHub, through the command `gh` and a bare mirror of the repository.
+
+use crate::gate::{self, Mergeable, Outcome, Step};
+use crate::layout::Layout;
+use crate::session::Run;
+use crate::tick::Forge;
+use crate::trust::Record;
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// A repository on GitHub, for example `owner/name`.
+pub struct GitHub {
+    repo: String,
+    layout: Layout,
+}
+
+impl GitHub {
+    /// Makes the mirror if it does not exist, and brings it up to date with GitHub.
+    pub fn new(repo: &str, layout: &Layout) -> Result<GitHub> {
+        let mirror = layout.mirror();
+        if !mirror.exists() {
+            let url = format!("https://github.com/{repo}");
+            run(Command::new("git")
+                .args(["clone", "-q", "--bare", &url])
+                .arg(&mirror))?;
+        }
+        git(
+            &mirror,
+            &[
+                "fetch",
+                "-q",
+                "--prune",
+                "origin",
+                "+refs/heads/*:refs/heads/*",
+            ],
+        )?;
+        Ok(GitHub {
+            repo: repo.to_string(),
+            layout: layout.clone(),
+        })
+    }
+
+    fn gh(&self, args: &[&str]) -> Result<String> {
+        run(Command::new("gh").args(args))
+    }
+
+    fn gh_input(&self, args: &[&str], input: &str) -> Result<String> {
+        let mut child = Command::new("gh")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("cannot run gh")?;
+        child
+            .stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(input.as_bytes())?;
+        let out = child.wait_with_output()?;
+        if !out.status.success() {
+            bail!(
+                "gh {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        Ok(String::from_utf8(out.stdout)?)
+    }
+
+    fn view(&self, number: i64, fields: &str) -> Result<Value> {
+        let n = number.to_string();
+        let out = self.gh(&["pr", "view", &n, "--repo", &self.repo, "--json", fields])?;
+        Ok(serde_json::from_str(&out)?)
+    }
+}
+
+impl Forge for GitHub {
+    fn pull_request(&self, number: i64) -> Result<gate::PullRequest> {
+        let pr = self.view(
+            number,
+            "state,isDraft,mergeable,statusCheckRollup,headRefOid,commits",
+        )?;
+        let head = pr["headRefOid"].as_str().unwrap_or_default().to_string();
+        let checks = pr["statusCheckRollup"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let check = checks
+            .iter()
+            .rfind(|c| c["__typename"] == "CheckRun" && c["name"] == "Checks");
+        let checks_outcome = match check {
+            None => Outcome::None,
+            Some(c) if c["status"] != "COMPLETED" => Outcome::Pending,
+            Some(c) if c["conclusion"] == "SUCCESS" => Outcome::Success,
+            Some(_) => Outcome::Failure,
+        };
+        let review = checks
+            .iter()
+            .rfind(|c| c["__typename"] == "StatusContext" && c["context"] == "Review");
+        let review_outcome = match review.map(|c| c["state"].as_str().unwrap_or_default()) {
+            None => Outcome::None,
+            Some("SUCCESS") => Outcome::Success,
+            Some("FAILURE") => Outcome::Failure,
+            Some("PENDING" | "EXPECTED") => Outcome::Pending,
+            Some(_) => Outcome::Error,
+        };
+        let behind: i64 = self
+            .gh(&[
+                "api",
+                &format!("repos/{}/compare/main...{head}", self.repo),
+                "--jq",
+                ".behind_by",
+            ])?
+            .trim()
+            .parse()?;
+        // The trust record comes from the default branch, so a change cannot weaken its own gate.
+        let record = Record::parse(&self.gh(&[
+            "api",
+            "-H",
+            "Accept: application/vnd.github.raw",
+            &format!("repos/{}/contents/trust?ref=main", self.repo),
+        ])?)?;
+        // A rename counts at its old path and at its new path.
+        let paths = self.gh(&[
+            "api",
+            "--paginate",
+            &format!("repos/{}/pulls/{number}/files", self.repo),
+            "--jq",
+            ".[] | .filename, (.previous_filename // empty)",
+        ])?;
+        let committed = pr["commits"]
+            .as_array()
+            .and_then(|c| c.last())
+            .and_then(|c| c["committedDate"].as_str())
+            .and_then(seconds)
+            .unwrap_or(0);
+        Ok(gate::PullRequest {
+            open: pr["state"] == "OPEN",
+            merged: pr["state"] == "MERGED",
+            draft: pr["isDraft"] == true,
+            mergeable: match pr["mergeable"].as_str() {
+                Some("MERGEABLE") => Mergeable::Yes,
+                Some("CONFLICTING") => Mergeable::Conflicting,
+                _ => Mergeable::Unknown,
+            },
+            behind: behind > 0,
+            checks: checks_outcome,
+            review: review_outcome,
+            level: record.level(paths.lines()),
+            head,
+            approved: None,
+            age: now().saturating_sub(committed),
+        })
+    }
+
+    fn push(&self, run: &Run, branch: &str) -> Result<Option<String>> {
+        let bundle = self.layout.out(run.task, run.id).join("change.bundle");
+        if !bundle.exists() {
+            return Ok(None);
+        }
+        let mirror = self.layout.mirror();
+        // A bundle is data: fetching it runs nothing from the clone of the builder.
+        git(
+            &mirror,
+            &[
+                "fetch",
+                "-q",
+                "--no-tags",
+                &bundle.to_string_lossy(),
+                "HEAD",
+            ],
+        )?;
+        let head = git(&mirror, &["rev-parse", "FETCH_HEAD"])?
+            .trim()
+            .to_string();
+        let reference = format!("refs/heads/{branch}");
+        let old = git(&mirror, &["rev-parse", "-q", "--verify", &reference])
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if old == head {
+            return Ok(None);
+        }
+        git(
+            &mirror,
+            &[
+                "push",
+                "-q",
+                &format!("--force-with-lease={reference}:{old}"),
+                "origin",
+                &format!("{head}:{reference}"),
+            ],
+        )?;
+        git(&mirror, &["update-ref", &reference, &head])?;
+        Ok(Some(head))
+    }
+
+    fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64> {
+        let url = self.gh_input(
+            &[
+                "pr",
+                "create",
+                "--repo",
+                &self.repo,
+                "--base",
+                "main",
+                "--head",
+                branch,
+                "--title",
+                title,
+                "--body-file",
+                "-",
+            ],
+            body,
+        )?;
+        let number = url.trim().rsplit('/').next().unwrap_or_default();
+        number
+            .parse()
+            .with_context(|| format!("gh pr create gave no pull request: {url}"))
+    }
+
+    fn comment(&self, number: i64, body: &str) -> Result<()> {
+        let n = number.to_string();
+        self.gh_input(
+            &[
+                "pr",
+                "comment",
+                &n,
+                "--repo",
+                &self.repo,
+                "--body-file",
+                "-",
+            ],
+            body,
+        )?;
+        Ok(())
+    }
+
+    fn update(&self, number: i64) -> Result<()> {
+        self.gh(&[
+            "api",
+            "-X",
+            "PUT",
+            &format!("repos/{}/pulls/{number}/update-branch", self.repo),
+        ])?;
+        Ok(())
+    }
+
+    fn merge(&self, number: i64) -> Result<()> {
+        self.gh(&[
+            "api",
+            "-X",
+            "PUT",
+            &format!("repos/{}/pulls/{number}/merge", self.repo),
+            "-f",
+            "merge_method=squash",
+        ])?;
+        Ok(())
+    }
+
+    fn feedback(&self, number: i64, step: &Step) -> Result<String> {
+        match step {
+            Step::FixChecks => {
+                let pr = self.view(number, "statusCheckRollup")?;
+                let url = pr["statusCheckRollup"]
+                    .as_array()
+                    .and_then(|c| {
+                        c.iter()
+                            .rfind(|c| c["__typename"] == "CheckRun" && c["name"] == "Checks")
+                    })
+                    .and_then(|c| c["detailsUrl"].as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let id = url
+                    .split("/runs/")
+                    .nth(1)
+                    .and_then(|rest| rest.split('/').next())
+                    .unwrap_or_default();
+                let log = self
+                    .gh(&["run", "view", id, "--repo", &self.repo, "--log-failed"])
+                    .unwrap_or_else(|e| format!("The log is not available: {e}"));
+                let tail: Vec<&str> = log.lines().rev().take(150).collect();
+                let tail: Vec<&str> = tail.into_iter().rev().collect();
+                Ok(format!(
+                    "## The checks failed\n\nCI checks failed on your pull request. The end of the log of the failed steps:\n\n```text\n{}\n```",
+                    tail.join("\n")
+                ))
+            }
+            Step::FixReview => {
+                let review = self.gh(&[
+                    "api",
+                    "--paginate",
+                    &format!("repos/{}/issues/{number}/comments", self.repo),
+                    "--jq",
+                    r#"[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- fab-review: ")))] | last | .body"#,
+                ])?;
+                Ok(format!(
+                    "## The review found defects\n\nAn independent review found defects in your pull request. Fix each blocking finding. If you do not agree with a finding, write your reason in the change, where a reader of the code sees it. You can leave findings that do not block, and name them in your report.\n\n{review}"
+                ))
+            }
+            _ => Ok(
+                "## The change conflicts\n\nYour branch conflicts with the default branch. Run `git fetch origin`, rebase onto origin/main, and resolve the conflicts so that the change still does what the task asks."
+                    .to_string(),
+            ),
+        }
+    }
+}
+
+/// Runs git in `dir`, a repository that code owns.
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    run(Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(args))
+}
+
+fn run(command: &mut Command) -> Result<String> {
+    let out = command
+        .output()
+        .with_context(|| format!("cannot run {command:?}"))?;
+    if !out.status.success() {
+        bail!(
+            "{command:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The seconds since 1970 of a UTC time such as `2026-12-30T16:42:02Z`.
+fn seconds(time: &str) -> Option<u64> {
+    let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>());
+    let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
+    let mut c = clock.split(':').map(|p| p.parse::<f64>());
+    let (h, min, s) = (c.next()?.ok()?, c.next()?.ok()?, c.next()?.ok()?);
+    // Days from 1970-01-01 to the date, in the proleptic Gregorian calendar.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + (h as i64) * 3600 + (min as i64) * 60 + s as i64;
+    u64::try_from(secs).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seconds;
+
+    #[test]
+    fn a_utc_time_gives_its_seconds_since_1970() {
+        assert_eq!(seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(seconds("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(seconds("2026-12-30T16:42:02Z"), Some(1_798_648_922));
+        assert_eq!(seconds("2026-12-30T16:42:02.5Z"), Some(1_798_648_922));
+        assert_eq!(seconds("not a time"), None);
+    }
+}
