@@ -9,3 +9,6 @@ The checks that each change must pass before its review. [`all.sh`](all.sh) runs
 | shellcheck | Errors in shell scripts. |
 | gitleaks | Secrets, in the full history. |
 | markdownlint | Errors in markdown. |
+| rustfmt | Rust code that is not formatted. |
+| clippy | Warnings in Rust code. |
+| cargo test | Failing tests of the library and the command `fab`. |
