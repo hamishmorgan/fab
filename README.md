@@ -37,4 +37,4 @@ Beads is an established tool that could replace the store. The fab does not use 
 | Label | Use |
 | --- | --- |
 | `fab` | Work for the fab. |
-| `owner` | Work that waits for the owner: a question, a change to a protected path, or a failure that the fab cannot fix. |
+| `owner` | A change to a protected path that waits for the owner. |
