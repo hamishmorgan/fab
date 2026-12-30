@@ -85,9 +85,13 @@ impl Store {
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
+    // Most opens find the newest schema. They only read, so that a read does not wait for a writer.
+    if schema_version(conn)? == MIGRATIONS.len() {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let version = usize::try_from(version)?;
+    // Read the version again: another process can migrate the store before this one gets the lock.
+    let version = schema_version(&tx)?;
     anyhow::ensure!(
         version <= MIGRATIONS.len(),
         "the store has schema version {version}, which is newer than this fab knows"
@@ -98,4 +102,36 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     tx.pragma_update(None, "user_version", i64::try_from(MIGRATIONS.len())?)?;
     tx.commit()?;
     Ok(())
+}
+
+fn schema_version(conn: &Connection) -> Result<usize> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(usize::try_from(version)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_that_fails_after_a_write_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("store.db")).unwrap();
+        let result: Result<()> = store.change(|tx| {
+            tx.execute("INSERT INTO tasks (title) VALUES ('One')", [])?;
+            crate::event::record(tx, "tester", "task.added", "task/1", &serde_json::json!({}))?;
+            anyhow::bail!("the change fails after it writes")
+        });
+        assert!(result.is_err());
+        let count = |table: &str| -> i64 {
+            store
+                .conn()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(count("tasks"), 0);
+        assert_eq!(count("events"), 0);
+    }
 }

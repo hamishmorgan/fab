@@ -267,3 +267,17 @@ fn several_processes_can_write_at_the_same_time() {
     assert_eq!(fab.ok(&["task", "list"]).as_array().unwrap().len(), 16);
     assert_eq!(fab.ok(&["events"]).as_array().unwrap().len(), 16);
 }
+
+#[test]
+fn a_read_does_not_wait_for_a_writer() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    let writer = rusqlite::Connection::open(fab.store()).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(ids(&fab.ok(&["task", "list"])), vec![1]);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "the read waited for the writer"
+    );
+}

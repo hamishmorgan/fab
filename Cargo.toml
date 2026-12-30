@@ -2,7 +2,7 @@
 name = "fab"
 version = "0.1.0"
 edition = "2024"
-description = "The core, the store, and the command-line interface of the fab"
+description = "The library that writes the store of the fab, and the command fab"
 license = "MIT"
 publish = false
 

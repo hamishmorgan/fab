@@ -1,7 +1,7 @@
 //! Decisions: questions that a task asks the owner.
 
 use crate::{Store, event, task};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::json;
@@ -88,26 +88,25 @@ fn subject(id: i64) -> String {
 }
 
 fn get_in(conn: &rusqlite::Connection, id: i64) -> Result<Decision> {
-    match conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM decisions WHERE id = ?1"),
-            [id],
-            from_row,
-        )
-        .optional()?
-    {
-        Some(decision) => Ok(decision),
-        None => bail!("decision {id} does not exist"),
-    }
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM decisions WHERE id = ?1"),
+        [id],
+        from_row,
+    )
+    .optional()?
+    .with_context(|| format!("decision {id} does not exist"))
 }
 
 fn from_row(row: &Row) -> rusqlite::Result<Decision> {
     let options: String = row.get(3)?;
+    let options = serde_json::from_str(&options).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+    })?;
     Ok(Decision {
         id: row.get(0)?,
         task: row.get(1)?,
         question: row.get(2)?,
-        options: serde_json::from_str(&options).unwrap_or_default(),
+        options,
         recommendation: row.get(4)?,
         answer: row.get(5)?,
         created_at: row.get(6)?,

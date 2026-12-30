@@ -13,9 +13,7 @@ The [charter](charter/README.md) says what good looks like. It is the source of 
 
 ## The command `fab`
 
-The command `fab` controls the store: one SQLite file with the tasks, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. The command `fab` does not run agents, take work from issues, or merge changes. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Set `FAB_ACTOR` to name who runs the commands, for example an overseer agent.
-
-The loop takes its work from issues, not from the store.
+The command `fab` controls the store: one SQLite file with the tasks, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. The command `fab` does not run agents or merge changes, and the loop takes its work from issues, not from the store. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Set `FAB_ACTOR` to name who runs the commands, for example an overseer agent.
 
 Beads is an established tool that could replace the store. The fab does not use it, because the fab needs one writer that checks each change and records an event in the same transaction.
 
@@ -28,7 +26,7 @@ Beads is an established tool that could replace the store. The fab does not use 
 | `factory/` | The loop, the builder, and the gate. |
 | `review/` | The review. |
 | `checks/` | The checks. |
-| `src/`, `Cargo.toml` | The core, the store, and the command `fab`. |
+| `src/`, `Cargo.toml` | The library that is the only writer of the store, and the command `fab`. |
 | `tests/` | The tests of the command `fab`. |
 | `.github/` | The workflows that run the checks and the review. |
 | `.githooks/` | The secret check before each commit. |

@@ -1,4 +1,4 @@
-//! The core of the fab: the store, and the records in it.
+//! The library of the fab: the only writer of the store, and the records in it.
 //!
 //! Only this library writes the store. Each change is one transaction that also records an
 //! [`event`]. The command `fab` calls this library.

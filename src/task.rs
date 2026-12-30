@@ -1,7 +1,7 @@
 //! Tasks: jobs for agents.
 
 use crate::{Store, decision, decision::Decision, event};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::json;
@@ -104,17 +104,13 @@ fn subject(id: i64) -> String {
 }
 
 pub(crate) fn get_in(conn: &rusqlite::Connection, id: i64) -> Result<Task> {
-    match conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM tasks WHERE id = ?1"),
-            [id],
-            from_row,
-        )
-        .optional()?
-    {
-        Some(task) => Ok(task),
-        None => bail!("task {id} does not exist"),
-    }
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM tasks WHERE id = ?1"),
+        [id],
+        from_row,
+    )
+    .optional()?
+    .with_context(|| format!("task {id} does not exist"))
 }
 
 fn from_row(row: &Row) -> rusqlite::Result<Task> {
