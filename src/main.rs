@@ -46,8 +46,8 @@ enum Command {
         #[arg(long, env = "FAB_REPO")]
         repo: String,
         /// The most builder runs at the same time.
-        #[arg(long, env = "FAB_SESSIONS", default_value_t = 2)]
-        sessions: usize,
+        #[arg(long, env = "FAB_SLOTS", default_value_t = 2)]
+        slots: usize,
         /// The model of the builders.
         #[arg(long, env = "FAB_BUILD_MODEL", default_value = "claude-opus-5-5")]
         model: String,
@@ -150,7 +150,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Tick {
             repo,
-            sessions,
+            slots,
             model,
             timeout,
         } => {
@@ -169,7 +169,7 @@ fn run(cli: Cli) -> Result<()> {
                 model,
                 timeout,
             };
-            let settings = tick::Settings { slots: sessions };
+            let settings = tick::Settings { slots };
             tick::tick(&mut store, &forge, &runner, &settings)?;
             let after = event::Filter {
                 subject: None,

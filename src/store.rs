@@ -50,6 +50,8 @@ ALTER TABLE decisions ADD COLUMN kind TEXT NOT NULL DEFAULT 'question'
   CHECK (kind IN ('question', 'approval'));
 -- The commit that the decision is about, for an approval.
 ALTER TABLE decisions ADD COLUMN head TEXT;
+-- The actor that answered.
+ALTER TABLE decisions ADD COLUMN answered_by TEXT;
 -- When the tick gave the answer to the builder, or used it.
 ALTER TABLE decisions ADD COLUMN delivered_at TEXT;
 -- The agent session that builds a task, and its pull request.

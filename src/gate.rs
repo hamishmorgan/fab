@@ -80,6 +80,9 @@ pub enum Step {
 /// The seconds after the newest commit after which a missing result goes to the owner.
 pub const STALE: u64 = 60 * 60;
 
+/// The reason of the step Owner that only an approval of the owner ends.
+pub const NEEDS_APPROVAL: &str = "the change has paths at the trust level protected";
+
 /// Decides the next step for `pr`.
 pub fn step(pr: &PullRequest) -> Step {
     if pr.merged {
@@ -116,7 +119,7 @@ pub fn step(pr: &PullRequest) -> Step {
         return Step::Update;
     }
     if pr.level == Level::Protected && pr.approved.as_deref() != Some(pr.head.as_str()) {
-        return Step::Owner("the change has paths at the trust level protected");
+        return Step::Owner(NEEDS_APPROVAL);
     }
     match pr.mergeable {
         Mergeable::Yes => Step::Merge,
@@ -238,7 +241,7 @@ mod tests {
                 pr.approved = approved.map(str::to_string);
             })
         };
-        let owner = Step::Owner("the change has paths at the trust level protected");
+        let owner = Step::Owner(NEEDS_APPROVAL);
         assert_eq!(protected(None), owner);
         assert_eq!(protected(Some("b")), Step::Merge);
         // An approval of an older commit does not count for the newest commit.

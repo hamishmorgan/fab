@@ -131,8 +131,15 @@ pub fn start_run(store: &mut Store, actor: &str, task: i64, reason: &str) -> Res
     })
 }
 
-/// Records the end of a run, with the exit status of the agent, or none if the host lost it.
-pub fn end_run(store: &mut Store, actor: &str, run: &Run, exit: Option<i64>) -> Result<()> {
+/// Records the end of a run, with the exit status of the agent, or none if the host lost it, and
+/// the usage of the run, which gives its cost.
+pub fn end_run(
+    store: &mut Store,
+    actor: &str,
+    run: &Run,
+    exit: Option<i64>,
+    usage: &serde_json::Value,
+) -> Result<()> {
     store.change(|tx| {
         tx.execute(
             "UPDATE runs SET ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), exit = ?2 WHERE id = ?1",
@@ -143,7 +150,7 @@ pub fn end_run(store: &mut Store, actor: &str, run: &Run, exit: Option<i64>) -> 
             actor,
             "run.ended",
             &task::subject(run.task),
-            &json!({"run": run.id, "exit": exit}),
+            &json!({"run": run.id, "exit": exit, "usage": usage}),
         )
     })
 }

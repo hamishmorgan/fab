@@ -29,7 +29,8 @@ pub trait Forge {
     fn comment(&self, number: i64, body: &str) -> Result<()>;
     /// Merges the default branch into the branch of a pull request.
     fn update(&self, number: i64) -> Result<()>;
-    fn merge(&self, number: i64) -> Result<()>;
+    /// Merges a pull request, only if its head is still `head`.
+    fn merge(&self, number: i64, head: &str) -> Result<()>;
     /// What the builder needs to know to fix the step: a log of the failed checks, or the review.
     fn feedback(&self, number: i64, step: &Step) -> Result<String>;
 }
@@ -46,6 +47,9 @@ pub struct Output {
     /// A question for the owner.
     #[serde(default)]
     pub decision: Option<NewDecision>,
+    /// The cost of the run, as the agent gives it: `cost_usd`, `turns`, and `duration_ms`.
+    #[serde(default)]
+    pub usage: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,14 +108,12 @@ pub fn tick(
             finish(store, forge, &run, exit, output)?;
         }
     }
-    let mut busy = session::open_runs(store)?.len();
+    let running: Vec<i64> = session::open_runs(store)?.iter().map(|r| r.task).collect();
+    let mut busy = running.len();
     let mut merged = false;
     for task in task::list(store, task::States::Open)? {
         let id = task.id;
-        if session::runs(store, id)?
-            .iter()
-            .any(|r| r.ended_at.is_none())
-        {
+        if running.contains(&id) {
             continue;
         }
         let decisions = decision::for_task(store, id)?;
@@ -121,11 +123,16 @@ pub fn tick(
         let mut answers = Vec::new();
         for d in decisions.iter().filter(|d| d.delivered_at.is_none()) {
             let answer = d.answer.as_deref().unwrap_or_default();
-            if d.kind == "approval" && answer.trim().eq_ignore_ascii_case(decision::APPROVE) {
+            if d.kind == "approval"
+                && d.answered_by.as_deref() == Some(decision::OWNER)
+                && answer.trim().eq_ignore_ascii_case(decision::APPROVE)
+            {
                 if let Some(head) = &d.head {
                     session::set(store, ACTOR, id, Field::ApprovedHead, head)?;
                 }
                 decision::deliver(store, ACTOR, d.id)?;
+                // The gate can give another step for the owner, which the tick then asks.
+                session::set(store, ACTOR, id, Field::AskedHead, "")?;
             } else {
                 answers.push(d);
             }
@@ -198,9 +205,9 @@ pub fn tick(
                             ACTOR,
                             id,
                             &format!(
-                                "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. What should it do?"
+                                "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. How does the builder continue?"
                             ),
-                            &[],
+                            &stuck_options(id),
                             None,
                         )?;
                         session::set(store, ACTOR, id, Field::AskedHead, &head)?;
@@ -225,7 +232,7 @@ pub fn tick(
             Step::Owner(why) => {
                 if session.asked_head.as_deref() != Some(head.as_str()) {
                     let question = format!("Pull request #{pr} waits for the owner: {why}.");
-                    if state.level == crate::trust::Level::Protected {
+                    if why == gate::NEEDS_APPROVAL {
                         decision::ask_approval(
                             store,
                             ACTOR,
@@ -234,7 +241,14 @@ pub fn tick(
                             &format!("{question} Merge commit {head}?"),
                         )?;
                     } else {
-                        decision::ask(store, ACTOR, id, &question, &[], None)?;
+                        decision::ask(
+                            store,
+                            ACTOR,
+                            id,
+                            &format!("{question} How does the builder continue?"),
+                            &stuck_options(id),
+                            None,
+                        )?;
                     }
                     session::set(store, ACTOR, id, Field::AskedHead, &head)?;
                 }
@@ -243,7 +257,7 @@ pub fn tick(
                 // One merge in each tick: the other pull requests are then behind, and are
                 // checked again on top of this one.
                 if !merged {
-                    forge.merge(pr)?;
+                    forge.merge(pr, &head)?;
                     merged = true;
                     record(store, id, "pr.merged", json!({"pr": pr, "head": head}))?;
                 }
@@ -256,6 +270,14 @@ pub fn tick(
 /// The end of the prompt of each resume.
 const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. Run `git fetch origin` first if you \
 need the newest default branch. Your final message is your report.";
+
+/// The options of a question about a builder that cannot go on alone.
+fn stuck_options(task: i64) -> Vec<String> {
+    vec![
+        "Write guidance: the builder resumes with the answer.".to_string(),
+        format!("Drop the task: run `fab task done {task}`."),
+    ]
+}
 
 fn reason(step: &Step) -> &'static str {
     match step {
@@ -301,7 +323,7 @@ fn begin(
     let resume = !session::runs(store, session.task)?.is_empty();
     let run = session::start_run(store, ACTOR, session.task, why)?;
     if let Err(err) = runner.start(&run, &session.agent_session, resume, prompt) {
-        session::end_run(store, ACTOR, &run, None)?;
+        session::end_run(store, ACTOR, &run, None, &serde_json::Value::Null)?;
         return Err(err);
     }
     Ok(())
@@ -316,7 +338,7 @@ fn finish(
     output: Output,
 ) -> Result<()> {
     let id = run.task;
-    session::end_run(store, ACTOR, run, exit)?;
+    session::end_run(store, ACTOR, run, exit, &output.usage)?;
     let actor = format!("builder/task-{id}");
     for new in &output.tasks {
         task::add(store, &actor, &new.title, &new.body, Some(id))?;
@@ -360,10 +382,10 @@ fn finish(
                     ACTOR,
                     id,
                     &format!(
-                        "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nWhat should it do?",
+                        "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nHow does the builder continue?",
                         output.report
                     ),
-                    &[],
+                    &stuck_options(id),
                     None,
                 )?;
             } else {

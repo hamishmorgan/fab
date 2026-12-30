@@ -14,7 +14,7 @@ struct FakeForge {
     opened: RefCell<Vec<(String, String, String)>>,
     comments: RefCell<Vec<(i64, String)>>,
     updated: RefCell<Vec<i64>>,
-    merged: RefCell<Vec<i64>>,
+    merged: RefCell<Vec<(i64, String)>>,
 }
 
 impl Forge for FakeForge {
@@ -42,8 +42,8 @@ impl Forge for FakeForge {
         self.updated.borrow_mut().push(number);
         Ok(())
     }
-    fn merge(&self, number: i64) -> Result<()> {
-        self.merged.borrow_mut().push(number);
+    fn merge(&self, number: i64, head: &str) -> Result<()> {
+        self.merged.borrow_mut().push((number, head.into()));
         Ok(())
     }
     fn feedback(&self, number: i64, step: &Step) -> Result<String> {
@@ -359,7 +359,7 @@ fn a_protected_change_merges_after_the_owner_approves_its_commit() {
 
     fab.answer_last("merge");
     fab.tick();
-    assert_eq!(*fab.forge.merged.borrow(), vec![101]);
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
     assert_eq!(fab.starts(), 1, "an approval does not resume the builder");
 }
 
@@ -373,6 +373,72 @@ fn other_answers_to_an_approval_go_to_the_builder() {
     assert_eq!(fab.starts(), 2);
     assert!(fab.last_prompt().contains("Rename the file first."));
     assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn only_the_owner_can_approve() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    let id = fab.open_decisions()[0].id;
+    decision::answer(&mut fab.store, "overseer", id, "merge").unwrap();
+    fab.tick();
+    assert!(fab.forge.merged.borrow().is_empty());
+    assert_eq!(fab.starts(), 2, "the answer goes to the builder");
+}
+
+#[test]
+fn a_protected_change_whose_review_failed_is_a_question() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| {
+        pr.level = Level::Protected;
+        pr.review = Outcome::Error;
+    });
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].kind, "question");
+    assert_eq!(open[0].options.len(), 2);
+}
+
+#[test]
+fn after_an_approval_the_tick_asks_about_the_next_step_for_the_owner() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    fab.answer_last("merge");
+    fab.forge.prs.borrow_mut().get_mut(&101).unwrap().review = Outcome::Error;
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "the task does not wait without a decision");
+    assert_eq!(open[0].kind, "question");
+}
+
+#[test]
+fn the_end_of_a_run_records_its_usage() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    let usage = serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9});
+    fab.end(
+        task,
+        Some("h1"),
+        Output {
+            usage: usage.clone(),
+            ..Fab::report("Done.")
+        },
+    );
+    fab.tick();
+    let events = crate::event::list(
+        &fab.store,
+        &crate::event::Filter {
+            subject: Some(task::subject(task)),
+            after: None,
+        },
+    )
+    .unwrap();
+    let ended = events.iter().find(|e| e.kind == "run.ended").unwrap();
+    assert_eq!(ended.data["usage"], usage);
 }
 
 #[test]
@@ -396,7 +462,7 @@ fn one_change_merges_in_each_tick() {
     fab.forge.prs.borrow_mut().insert(101, clean("h1"));
     fab.forge.prs.borrow_mut().insert(102, clean("h2"));
     fab.tick();
-    assert_eq!(*fab.forge.merged.borrow(), vec![101]);
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
 }
 
 #[test]

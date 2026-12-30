@@ -20,5 +20,10 @@ src/tick.rs              protected
 src/tick/*               protected
 src/github.rs            protected
 src/sandbox.rs           protected
+src/session.rs           protected
+src/decision.rs          protected
+src/store.rs             protected
+src/main.rs              protected
+src/layout.rs            protected
 flake.nix                protected
 flake.lock               protected

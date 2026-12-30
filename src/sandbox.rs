@@ -1,8 +1,8 @@
 //! The runner of builders: each run is an agent in a bubblewrap sandbox, as a process that lives
 //! on after the tick ends.
 //!
-//! The sandbox makes the host read-only, and hides the home directories and the runtime
-//! directories of users, where keys, tokens, and agent sockets are. Only the clone of the task,
+//! The sandbox makes the host read-only, and hides the home directories of users and of root, and
+//! the runtime directories of users, where keys, tokens, and agent sockets are. Only the clone of the task,
 //! the home of the agent, the output directory of the run, and a private `/tmp` are writable. The
 //! mirror is read-only, so that the builder can fetch the newest default branch. The builder gets
 //! no GitHub credentials. The network is open.
@@ -126,6 +126,8 @@ echo $? > "$RUN/exit"
                 "/home",
                 "--tmpfs",
                 "/run/user",
+                "--tmpfs",
+                "/root",
             ])
             .args(bind("--ro-bind", &package))
             .args(bind("--ro-bind", &self.layout.mirror()))
@@ -202,12 +204,18 @@ pub fn which(program: &str) -> Result<PathBuf> {
 fn output(dir: &Path, out: &Path) -> Output {
     let mut output = Output::default();
     if let Ok(transcript) = std::fs::read_to_string(dir.join("transcript.jsonl")) {
-        output.report = transcript
+        let result = transcript
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .rfind(|v| v["type"] == "result")
-            .and_then(|v| v["result"].as_str().map(str::to_string))
-            .unwrap_or_default();
+            .rfind(|v| v["type"] == "result");
+        if let Some(result) = result {
+            output.report = result["result"].as_str().unwrap_or_default().to_string();
+            output.usage = serde_json::json!({
+                "cost_usd": result["total_cost_usd"],
+                "turns": result["num_turns"],
+                "duration_ms": result["duration_ms"],
+            });
+        }
     }
     if output.report.is_empty() {
         output.report = "The agent gave no report.".to_string();
@@ -242,7 +250,7 @@ mod tests {
         std::fs::create_dir(&out).unwrap();
         std::fs::write(
             dir.path().join("transcript.jsonl"),
-            "{\"type\":\"result\",\"result\":\"first\"}\nnot json\n{\"type\":\"result\",\"result\":\"Done.\"}\n",
+            "{\"type\":\"result\",\"result\":\"first\"}\nnot json\n{\"type\":\"result\",\"result\":\"Done.\",\"total_cost_usd\":0.5,\"num_turns\":3,\"duration_ms\":9}\n",
         )
         .unwrap();
         std::fs::write(out.join("tasks.json"), r#"[{"title": "Two"}]"#).unwrap();
@@ -252,6 +260,10 @@ mod tests {
         assert!(output.report.contains("decision.json is not valid"));
         assert_eq!(output.tasks.len(), 1);
         assert!(output.decision.is_none());
+        assert_eq!(
+            output.usage,
+            serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9})
+        );
     }
 
     #[test]

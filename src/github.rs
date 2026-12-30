@@ -88,9 +88,7 @@ impl Forge for GitHub {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let check = checks
-            .iter()
-            .rfind(|c| c["__typename"] == "CheckRun" && c["name"] == "Checks");
+        let check = checks_run(&pr);
         let checks_outcome = match check {
             None => Outcome::None,
             Some(c) if c["status"] != "COMPLETED" => Outcome::Pending,
@@ -248,7 +246,7 @@ impl Forge for GitHub {
         Ok(())
     }
 
-    fn merge(&self, number: i64) -> Result<()> {
+    fn merge(&self, number: i64, head: &str) -> Result<()> {
         self.gh(&[
             "api",
             "-X",
@@ -256,6 +254,8 @@ impl Forge for GitHub {
             &format!("repos/{}/pulls/{number}/merge", self.repo),
             "-f",
             "merge_method=squash",
+            "-f",
+            &format!("sha={head}"),
         ])?;
         Ok(())
     }
@@ -264,12 +264,7 @@ impl Forge for GitHub {
         match step {
             Step::FixChecks => {
                 let pr = self.view(number, "statusCheckRollup")?;
-                let url = pr["statusCheckRollup"]
-                    .as_array()
-                    .and_then(|c| {
-                        c.iter()
-                            .rfind(|c| c["__typename"] == "CheckRun" && c["name"] == "Checks")
-                    })
+                let url = checks_run(&pr)
                     .and_then(|c| c["detailsUrl"].as_str())
                     .unwrap_or_default()
                     .to_string();
@@ -335,6 +330,14 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// The newest run of the workflow `Checks` in a pull request that has `statusCheckRollup`.
+fn checks_run(pr: &Value) -> Option<&Value> {
+    pr["statusCheckRollup"]
+        .as_array()?
+        .iter()
+        .rfind(|c| c["__typename"] == "CheckRun" && c["name"] == "Checks")
 }
 
 /// The seconds since 1970 of a UTC time such as `2026-12-30T16:42:02Z`.

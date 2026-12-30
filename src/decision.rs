@@ -23,13 +23,19 @@ pub struct Decision {
     pub answered_at: Option<String>,
     /// When the tick gave the answer to the builder, or used it.
     pub delivered_at: Option<String>,
+    /// The actor that answered. An approval counts only when the owner answered it.
+    pub answered_by: Option<String>,
 }
 
 /// The answer that approves the commit of an approval.
 pub const APPROVE: &str = "merge";
 
+/// The actor of the owner. The actor is a name that the caller gives, not a proof: the builder
+/// cannot write the store, so it cannot approve, but an overseer must not use this name.
+pub const OWNER: &str = "owner";
+
 const COLUMNS: &str = "id, task, kind, head, question, options, recommendation, answer, created_at, \
-     answered_at, delivered_at";
+     answered_at, delivered_at, answered_by";
 
 /// Asks a question for a task.
 pub fn ask(
@@ -121,8 +127,8 @@ pub fn answer(store: &mut Store, actor: &str, id: i64, answer: &str) -> Result<D
             bail!("decision {id} already has an answer");
         }
         tx.execute(
-            "UPDATE decisions SET answer = ?2, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
-            params![id, answer],
+            "UPDATE decisions SET answer = ?2, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), answered_by = ?3 WHERE id = ?1",
+            params![id, answer, actor],
         )?;
         event::record(tx, actor, "decision.answered", &subject(id), &json!({"answer": answer}))?;
         get_in(tx, id)
@@ -189,5 +195,6 @@ fn from_row(row: &Row) -> rusqlite::Result<Decision> {
         created_at: row.get(8)?,
         answered_at: row.get(9)?,
         delivered_at: row.get(10)?,
+        answered_by: row.get(11)?,
     })
 }
