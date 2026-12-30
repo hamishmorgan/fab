@@ -111,11 +111,12 @@ pub fn step(pr: &PullRequest) -> Step {
         Outcome::Failure => return Step::FixReview,
         Outcome::Error => return Step::Owner("the review ended with an error"),
     }
-    if pr.level == Level::Protected && pr.approved.as_deref() != Some(pr.head.as_str()) {
-        return Step::Owner("the change has paths at the trust level protected");
-    }
+    // Update before the owner approves, so that the owner approves the commit that merges.
     if pr.behind {
         return Step::Update;
+    }
+    if pr.level == Level::Protected && pr.approved.as_deref() != Some(pr.head.as_str()) {
+        return Step::Owner("the change has paths at the trust level protected");
     }
     match pr.mergeable {
         Mergeable::Yes => Step::Merge,
@@ -247,6 +248,14 @@ mod tests {
     #[test]
     fn a_change_behind_the_default_branch_is_updated_before_it_merges() {
         assert_eq!(with(|pr| pr.behind = true), Step::Update);
+        assert_eq!(
+            with(|pr| {
+                pr.behind = true;
+                pr.level = Level::Protected;
+            }),
+            Step::Update,
+            "a protected change is updated before the owner approves it"
+        );
         assert_eq!(
             with(|pr| {
                 pr.behind = true;
