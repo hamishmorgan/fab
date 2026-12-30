@@ -14,7 +14,8 @@
     in
     {
       devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShellNoCC {
+        # mkShell, not mkShellNoCC: the SQLite library that the fab builds in needs a C compiler.
+        default = pkgs.mkShell {
           # Use the git hooks of the repository, for example the secret check before each commit.
           shellHook = "git config core.hooksPath .githooks";
           packages = [
@@ -24,6 +25,10 @@
             pkgs.shellcheck
             pkgs.jq
             pkgs.gitleaks
+            pkgs.cargo
+            pkgs.rustc
+            pkgs.clippy
+            pkgs.rustfmt
           ];
         };
       });

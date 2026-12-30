@@ -5,7 +5,7 @@ set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 missing=()
-for tool in markdownlint-cli2 shellcheck jq gitleaks; do
+for tool in markdownlint-cli2 shellcheck jq gitleaks cargo; do
   command -v "$tool" > /dev/null || missing+=("$tool")
 done
 if ((${#missing[@]})); then
@@ -28,4 +28,7 @@ for test in checks/test-*.sh; do run "$test" "$test"; done
 run "shell scripts" shellcheck factory/*.sh checks/*.sh review/*.sh .githooks/pre-commit
 run "secrets" gitleaks git --no-banner --redact .
 run "markdown lint" markdownlint-cli2 "**/*.md"
+run "rust format" cargo fmt --check
+run "rust lints" cargo clippy --locked --all-targets -- -D warnings
+run "rust tests" cargo test --locked
 exit "$status"

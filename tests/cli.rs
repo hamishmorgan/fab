@@ -1,0 +1,276 @@
+//! Tests of the `fab` command, run as a separate process against a store in a temporary directory.
+
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// A temporary fab home, and the store in it.
+struct Fab {
+    home: tempfile::TempDir,
+}
+
+impl Fab {
+    fn new() -> Fab {
+        Fab {
+            home: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn store(&self) -> PathBuf {
+        self.home.path().join("store.db")
+    }
+
+    /// Runs `fab` with the actor `tester`, and gives the exit status, stdout, and stderr.
+    fn run(&self, args: &[&str]) -> (bool, String, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_fab"))
+            .args(args)
+            .env("FAB_HOME", self.home.path())
+            .env("FAB_ACTOR", "tester")
+            .env_remove("FAB_STORE")
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    }
+
+    /// Runs `fab`, expects success, and parses stdout as JSON.
+    fn ok(&self, args: &[&str]) -> Value {
+        let (ok, out, err) = self.run(args);
+        assert!(ok, "fab {args:?} failed: {err}");
+        serde_json::from_str(&out)
+            .unwrap_or_else(|e| panic!("fab {args:?} gave no JSON ({e}): {out}"))
+    }
+
+    /// Runs `fab`, expects failure, and gives stderr.
+    fn fails(&self, args: &[&str]) -> String {
+        let (ok, out, err) = self.run(args);
+        assert!(!ok, "fab {args:?} succeeded: {out}");
+        err
+    }
+}
+
+fn ids(list: &Value) -> Vec<i64> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_store_is_made_in_fab_home() {
+    let fab = Fab::new();
+    fab.ok(&["task", "list"]);
+    assert!(fab.store().exists());
+}
+
+#[test]
+fn a_store_path_overrides_fab_home() {
+    let fab = Fab::new();
+    let other = fab.home.path().join("other.db");
+    fab.ok(&["--store", other.to_str().unwrap(), "task", "list"]);
+    assert!(other.exists());
+    assert!(!fab.store().exists());
+}
+
+#[test]
+fn an_added_task_is_open_and_can_be_shown() {
+    let fab = Fab::new();
+    let task = fab.ok(&[
+        "task",
+        "add",
+        "--title",
+        "Write the store",
+        "--body",
+        "Use SQLite.",
+    ]);
+    assert_eq!(task["id"], 1);
+    assert_eq!(task["state"], "open");
+    assert_eq!(task["parent"], Value::Null);
+
+    let shown = fab.ok(&["task", "show", "1"]);
+    assert_eq!(shown["task"]["title"], "Write the store");
+    assert_eq!(shown["task"]["body"], "Use SQLite.");
+    assert_eq!(shown["decisions"], serde_json::json!([]));
+}
+
+#[test]
+fn a_child_task_needs_a_parent_that_exists() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "Parent"]);
+    let child = fab.ok(&["task", "add", "--title", "Child", "--parent", "1"]);
+    assert_eq!(child["parent"], 1);
+    fab.fails(&["task", "add", "--title", "Orphan", "--parent", "9"]);
+}
+
+#[test]
+fn a_task_that_does_not_exist_is_an_error() {
+    let fab = Fab::new();
+    let err = fab.fails(&["task", "show", "9"]);
+    assert!(err.contains("task 9"), "{err}");
+    fab.fails(&["task", "done", "9"]);
+}
+
+#[test]
+fn list_gives_open_tasks_unless_told_otherwise() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["task", "add", "--title", "Two"]);
+    let done = fab.ok(&["task", "done", "1"]);
+    assert_eq!(done["state"], "done");
+
+    assert_eq!(ids(&fab.ok(&["task", "list"])), vec![2]);
+    assert_eq!(ids(&fab.ok(&["task", "list", "--state", "done"])), vec![1]);
+    assert_eq!(
+        ids(&fab.ok(&["task", "list", "--state", "all"])),
+        vec![1, 2]
+    );
+}
+
+#[test]
+fn a_done_task_cannot_be_done_again() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["task", "done", "1"]);
+    fab.fails(&["task", "done", "1"]);
+}
+
+#[test]
+fn a_decision_is_open_until_it_is_answered() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    let asked = fab.ok(&[
+        "decision",
+        "ask",
+        "--task",
+        "1",
+        "--question",
+        "Which store?",
+        "--option",
+        "SQLite",
+        "--option",
+        "Issues",
+        "--recommend",
+        "SQLite",
+    ]);
+    assert_eq!(asked["id"], 1);
+    assert_eq!(asked["options"], serde_json::json!(["SQLite", "Issues"]));
+    assert_eq!(asked["answer"], Value::Null);
+    assert_eq!(ids(&fab.ok(&["decision", "list"])), vec![1]);
+    assert_eq!(ids(&fab.ok(&["task", "show", "1"])["decisions"]), vec![1]);
+
+    let answered = fab.ok(&["decision", "answer", "1", "SQLite"]);
+    assert_eq!(answered["answer"], "SQLite");
+    assert!(answered["answered_at"].is_string());
+    assert_eq!(ids(&fab.ok(&["decision", "list"])), Vec::<i64>::new());
+    assert_eq!(ids(&fab.ok(&["decision", "list", "--all"])), vec![1]);
+}
+
+#[test]
+fn a_decision_needs_a_task_and_has_one_answer() {
+    let fab = Fab::new();
+    fab.fails(&["decision", "ask", "--task", "9", "--question", "Why?"]);
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["decision", "ask", "--task", "1", "--question", "Why?"]);
+    fab.ok(&["decision", "answer", "1", "Because."]);
+    fab.fails(&["decision", "answer", "1", "Again."]);
+    fab.fails(&["decision", "answer", "9", "No such decision."]);
+}
+
+#[test]
+fn each_change_records_an_event_with_its_actor() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["decision", "ask", "--task", "1", "--question", "Why?"]);
+    fab.ok(&["decision", "answer", "1", "Because."]);
+    fab.ok(&["task", "done", "1"]);
+    // A command that fails changes nothing, so it records no event.
+    fab.fails(&["task", "done", "1"]);
+
+    let events = fab.ok(&["events"]);
+    let kinds: Vec<(&str, &str, &str)> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["kind"].as_str().unwrap(),
+                e["subject"].as_str().unwrap(),
+                e["actor"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("task.added", "task/1", "tester"),
+            ("decision.asked", "decision/1", "tester"),
+            ("decision.answered", "decision/1", "tester"),
+            ("task.done", "task/1", "tester"),
+        ]
+    );
+    assert_eq!(events[0]["data"]["title"], "One");
+    assert_eq!(events[2]["data"]["answer"], "Because.");
+}
+
+#[test]
+fn events_can_be_read_by_subject_and_after_an_id() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["task", "add", "--title", "Two"]);
+    fab.ok(&["task", "done", "1"]);
+    assert_eq!(ids(&fab.ok(&["events", "--subject", "task/1"])), vec![1, 3]);
+    assert_eq!(ids(&fab.ok(&["events", "--after", "1"])), vec![2, 3]);
+}
+
+#[test]
+fn the_actor_flag_overrides_the_environment() {
+    let fab = Fab::new();
+    fab.ok(&["--actor", "overseer", "task", "add", "--title", "One"]);
+    assert_eq!(fab.ok(&["events"])[0]["actor"], "overseer");
+}
+
+#[test]
+fn events_cannot_be_changed_or_deleted() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    let db = rusqlite::Connection::open(fab.store()).unwrap();
+    assert!(
+        db.execute("UPDATE events SET actor = 'someone else'", [])
+            .is_err()
+    );
+    assert!(db.execute("DELETE FROM events", []).is_err());
+    assert_eq!(fab.ok(&["events"])[0]["actor"], "tester");
+}
+
+#[test]
+fn a_store_can_be_opened_again() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["task", "add", "--title", "Two"]);
+    assert_eq!(ids(&fab.ok(&["task", "list"])), vec![1, 2]);
+}
+
+#[test]
+fn several_processes_can_write_at_the_same_time() {
+    let fab = Fab::new();
+    fab.ok(&["task", "list"]);
+    let writers: Vec<_> = (0..16)
+        .map(|i| {
+            Command::new(env!("CARGO_BIN_EXE_fab"))
+                .args(["task", "add", "--title", &format!("Task {i}")])
+                .env("FAB_HOME", fab.home.path())
+                .env_remove("FAB_STORE")
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut writer in writers {
+        assert!(writer.wait().unwrap().success());
+    }
+    assert_eq!(fab.ok(&["task", "list"]).as_array().unwrap().len(), 16);
+    assert_eq!(fab.ok(&["events"]).as_array().unwrap().len(), 16);
+}

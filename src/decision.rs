@@ -1,0 +1,116 @@
+//! Decisions: questions that a task asks the owner.
+
+use crate::{Store, event, task};
+use anyhow::{Result, bail};
+use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
+use serde_json::json;
+
+/// A question, with options and a recommendation. It is open until it has an answer.
+#[derive(Debug, Serialize)]
+pub struct Decision {
+    pub id: i64,
+    /// The task that asked. Only this task waits for the answer.
+    pub task: i64,
+    pub question: String,
+    pub options: Vec<String>,
+    pub recommendation: Option<String>,
+    pub answer: Option<String>,
+    pub created_at: String,
+    pub answered_at: Option<String>,
+}
+
+const COLUMNS: &str =
+    "id, task, question, options, recommendation, answer, created_at, answered_at";
+
+/// Asks a question for a task.
+pub fn ask(
+    store: &mut Store,
+    actor: &str,
+    task: i64,
+    question: &str,
+    options: &[String],
+    recommendation: Option<&str>,
+) -> Result<Decision> {
+    store.change(|tx| {
+        task::get_in(tx, task)?;
+        tx.execute(
+            "INSERT INTO decisions (task, question, options, recommendation) VALUES (?1, ?2, ?3, ?4)",
+            params![task, question, serde_json::to_string(options)?, recommendation],
+        )?;
+        let decision = get_in(tx, tx.last_insert_rowid())?;
+        event::record(
+            tx,
+            actor,
+            "decision.asked",
+            &subject(decision.id),
+            &json!({"task": task, "question": question, "options": options, "recommendation": recommendation}),
+        )?;
+        Ok(decision)
+    })
+}
+
+/// Answers an open decision.
+pub fn answer(store: &mut Store, actor: &str, id: i64, answer: &str) -> Result<Decision> {
+    store.change(|tx| {
+        if get_in(tx, id)?.answer.is_some() {
+            bail!("decision {id} already has an answer");
+        }
+        tx.execute(
+            "UPDATE decisions SET answer = ?2, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+            params![id, answer],
+        )?;
+        event::record(tx, actor, "decision.answered", &subject(id), &json!({"answer": answer}))?;
+        get_in(tx, id)
+    })
+}
+
+/// The decisions, oldest first: only the open ones, or all of them.
+pub fn list(store: &Store, all: bool) -> Result<Vec<Decision>> {
+    let mut stmt = store.conn().prepare(&format!(
+        "SELECT {COLUMNS} FROM decisions WHERE ?1 OR answer IS NULL ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([all], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The decisions that a task asked for, oldest first.
+pub fn for_task(store: &Store, task: i64) -> Result<Vec<Decision>> {
+    let mut stmt = store.conn().prepare(&format!(
+        "SELECT {COLUMNS} FROM decisions WHERE task = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([task], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn subject(id: i64) -> String {
+    format!("decision/{id}")
+}
+
+fn get_in(conn: &rusqlite::Connection, id: i64) -> Result<Decision> {
+    match conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM decisions WHERE id = ?1"),
+            [id],
+            from_row,
+        )
+        .optional()?
+    {
+        Some(decision) => Ok(decision),
+        None => bail!("decision {id} does not exist"),
+    }
+}
+
+fn from_row(row: &Row) -> rusqlite::Result<Decision> {
+    let options: String = row.get(3)?;
+    Ok(Decision {
+        id: row.get(0)?,
+        task: row.get(1)?,
+        question: row.get(2)?,
+        options: serde_json::from_str(&options).unwrap_or_default(),
+        recommendation: row.get(4)?,
+        answer: row.get(5)?,
+        created_at: row.get(6)?,
+        answered_at: row.get(7)?,
+    })
+}
