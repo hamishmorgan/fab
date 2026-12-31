@@ -1,5 +1,6 @@
 //! The overview: the open decisions, which block work, the running runs, the open tasks as a tree
-//! of parents and subtasks, with what each waiting task waits for, and the newest events.
+//! of parents and subtasks, with what each waiting task waits for, the tasks that were done most
+//! recently, and the newest events.
 
 use super::html::Html;
 use super::{Ui, parts};
@@ -10,9 +11,12 @@ use anyhow::Result;
 /// The number of events that the overview shows.
 pub(super) const EVENTS: u32 = 20;
 
+/// The number of done tasks that the overview shows.
+pub(super) const DONE: u32 = 10;
+
 pub fn page(ui: &Ui, store: &Store) -> Result<String> {
     let mut html = Html::new(&ui.token);
-    let tasks = task::list(store, task::States::Open)?;
+    let tasks = task::list(store, task::States::All)?;
     let title = |id: i64| {
         tasks
             .iter()
@@ -53,11 +57,41 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
 
     html.raw("<h2>Open tasks</h2>\n");
     // A subtask is under its parent. A subtask of a task that is not open is at the top.
-    let roots: Vec<&Task> = tasks
+    let open: Vec<&Task> = tasks.iter().filter(|t| t.state == "open").collect();
+    let roots: Vec<&Task> = open
         .iter()
-        .filter(|t| t.parent.is_none_or(|p| !tasks.iter().any(|o| o.id == p)))
+        .copied()
+        .filter(|t| t.parent.is_none_or(|p| !open.iter().any(|o| o.id == p)))
         .collect();
-    tree(&mut html, &tasks, &roots);
+    tree(&mut html, &open, &roots);
+
+    html.raw("<h2>Done tasks</h2>\n<p>");
+    html.link("/tasks?state=done", "All done tasks")
+        .raw("</p>\n");
+    let done = event::Filter {
+        kind: Some("task.done".into()),
+        limit: Some(DONE),
+        ..Default::default()
+    };
+    let done = event::list(store, &done)?;
+    if done.is_empty() {
+        html.raw("<p>None.</p>\n");
+    } else {
+        html.raw("<ul>");
+        for e in done.iter().rev() {
+            let Some(id) = e
+                .subject
+                .strip_prefix("task/")
+                .and_then(|id| id.parse().ok())
+            else {
+                continue;
+            };
+            html.raw("<li>");
+            parts::task_link(&mut html, id, title(id));
+            html.text(&format!(" (done at {})", e.at)).raw("</li>");
+        }
+        html.raw("</ul>\n");
+    }
 
     html.raw("<h2>Newest events</h2>\n<p>");
     html.link("/events", "More events").raw("</p>\n");
@@ -70,7 +104,7 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
 }
 
 /// A list of tasks, each with a list of its subtasks.
-fn tree(html: &mut Html, tasks: &[Task], level: &[&Task]) {
+fn tree(html: &mut Html, tasks: &[&Task], level: &[&Task]) {
     if level.is_empty() {
         return;
     }
@@ -93,7 +127,11 @@ fn tree(html: &mut Html, tasks: &[Task], level: &[&Task]) {
             }
             html.raw(")");
         }
-        let children: Vec<&Task> = tasks.iter().filter(|c| c.parent == Some(t.id)).collect();
+        let children: Vec<&Task> = tasks
+            .iter()
+            .copied()
+            .filter(|c| c.parent == Some(t.id))
+            .collect();
         tree(html, tasks, &children);
         html.raw("</li>");
     }

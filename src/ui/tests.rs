@@ -95,7 +95,8 @@ fn the_overview_has_the_open_decisions_the_runs_the_task_tree_and_the_events() {
         tree.find("<ul>").unwrap() < tree.find("Child task").unwrap(),
         "{page}"
     );
-    assert!(!page[runs..newest].contains("Done task"), "{page}");
+    let done = at(&page, "<h2>Done tasks");
+    assert!(!page[runs..done].contains("Done task"), "{page}");
     at(&page, &format!("href=\"/tasks/{child}\""));
     // The newest event comes first.
     let events = at(&page, "run.started");

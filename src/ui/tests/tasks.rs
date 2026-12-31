@@ -107,3 +107,24 @@ fn the_tasks_page_has_one_page_of_tasks_and_a_link_to_older_tasks() {
     assert!(!page.contains("Task number 2."), "{page}");
     assert!(!page.contains("before="), "{page}");
 }
+
+#[test]
+fn the_overview_shows_the_newest_done_tasks() {
+    let mut f = fixture();
+    let first = f.task("The first done task", "", None);
+    let ids: Vec<i64> = (0..overview::DONE)
+        .map(|i| f.task(&format!("Done {i}."), "", None))
+        .collect();
+    f.task("A task that is still open", "", None);
+    task::done(&mut f.store, "tester", first).unwrap();
+    for id in ids.iter().rev() {
+        task::done(&mut f.store, "tester", *id).unwrap();
+    }
+    let page = f.page("/");
+    let done = &page[at(&page, "Done tasks")..at(&page, "Newest events")];
+    // The task that was done most recently comes first.
+    assert!(at(done, "Done 0.") < at(done, "Done 1."), "{page}");
+    assert!(!done.contains("The first done task"), "{page}");
+    assert!(!done.contains("still open"), "{page}");
+    at(done, "href=\"/tasks?state=done\"");
+}
