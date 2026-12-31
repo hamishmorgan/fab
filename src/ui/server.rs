@@ -1,0 +1,78 @@
+//! The HTTP server of the UI. It answers GET requests to a loopback name, on a loopback address,
+//! one at a time.
+//!
+//! tiny_http is the HTTP building block: it parses requests and writes responses, with no async
+//! runtime. A framework such as axum with tokio could replace it, and brings far more than a
+//! read-only server for one person needs.
+
+use super::Ui;
+use anyhow::{Context, Result, anyhow, ensure};
+use std::net::SocketAddr;
+use tiny_http::{Header, Method, Response, Server};
+
+/// Serves the UI on `addr`, which must be a loopback address, without end. Calls `ready` with the
+/// address that the server listens on, before the first request.
+pub fn serve(
+    ui: &Ui,
+    addr: SocketAddr,
+    ready: impl FnOnce(SocketAddr) -> Result<()>,
+) -> Result<()> {
+    ensure!(
+        addr.ip().is_loopback(),
+        "the UI listens only on a loopback address, such as 127.0.0.1, not on {addr}: reach it \
+         from another host through an SSH tunnel"
+    );
+    let server = Server::http(addr).map_err(|e| anyhow!("cannot listen on {addr}: {e}"))?;
+    let addr = server
+        .server_addr()
+        .to_ip()
+        .context("the server has no IP address")?;
+    ready(addr)?;
+    for request in server.incoming_requests() {
+        let host = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Host"))
+            .map(|h| h.value.as_str());
+        let answer = if !host.is_some_and(loopback_name) {
+            plain(
+                403,
+                "The UI answers only requests to a loopback name, such as 127.0.0.1 or localhost.",
+            )
+        } else if *request.method() != Method::Get {
+            plain(405, "The UI only reads: it answers only GET requests.")
+        } else {
+            ui.get(request.url())
+        };
+        let response = Response::from_string(answer.body)
+            .with_status_code(answer.status)
+            .with_header(header("Content-Type", answer.content_type))
+            // A browser reads a file as its type says, so it does not read a transcript as HTML.
+            .with_header(header("X-Content-Type-Options", "nosniff"));
+        // A client that went away does not stop the server.
+        let _ = request.respond(response);
+    }
+    Ok(())
+}
+
+/// The host of a Host header is a loopback name, with any port. A web page of another site that
+/// resolves to a loopback address sends the name of that site, so it cannot read the UI.
+fn loopback_name(host: &str) -> bool {
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    ["localhost", "127.0.0.1", "[::1]"].contains(&name)
+}
+
+fn plain(status: u16, text: &str) -> super::Response {
+    super::Response {
+        status,
+        content_type: "text/plain; charset=utf-8",
+        body: format!("{text}\n"),
+    }
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name, value).expect("the header is valid")
+}

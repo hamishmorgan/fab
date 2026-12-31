@@ -1,7 +1,7 @@
 //! The store: one SQLite file that holds the records of the fab.
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, OpenFlags, Transaction};
 use std::path::Path;
 use std::time::Duration;
 
@@ -95,6 +95,22 @@ impl Store {
         Ok(Store { conn })
     }
 
+    /// Opens the store at `path` only to read it. The store must exist and have the newest schema.
+    /// In WAL mode, a read takes no lock that blocks a writer.
+    pub fn open_read_only(path: &Path) -> Result<Store> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)
+            .with_context(|| format!("cannot open {} to read", path.display()))?;
+        conn.busy_timeout(Duration::from_secs(10))?;
+        let version = schema_version(&conn)?;
+        anyhow::ensure!(
+            version == MIGRATIONS.len(),
+            "the store has schema version {version}, and this fab reads only version {}",
+            MIGRATIONS.len()
+        );
+        Ok(Store { conn })
+    }
+
     /// Runs `change` in one transaction. If `change` fails, nothing changes.
     pub(crate) fn change<T>(
         &mut self,
@@ -141,6 +157,27 @@ fn schema_version(conn: &Connection) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_opened_read_only_reads_and_refuses_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let mut store = Store::open(&path).unwrap();
+        crate::task::add(&mut store, "tester", "One", "", None).unwrap();
+        drop(store);
+        let mut store = Store::open_read_only(&path).unwrap();
+        let tasks = crate::task::list(&store, crate::task::States::All).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert!(crate::task::add(&mut store, "tester", "Two", "", None).is_err());
+    }
+
+    #[test]
+    fn a_store_that_does_not_exist_does_not_open_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        assert!(Store::open_read_only(&path).is_err());
+        assert!(!path.exists());
+    }
 
     #[test]
     fn a_change_that_fails_after_a_write_leaves_nothing() {
