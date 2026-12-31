@@ -22,14 +22,13 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Runs builders in bubblewrap sandboxes.
 /// The author of the commits of a builder: the GitHub account that the tick pushes as.
-#[derive(Debug, Clone)]
 pub struct Author {
     pub name: String,
     pub email: String,
 }
 
+/// Runs builders in bubblewrap sandboxes.
 pub struct Sandbox {
     pub layout: Layout,
     /// The real path of the agent program. The sandbox hides home directories, and shows the
