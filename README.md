@@ -71,6 +71,18 @@ fab objective retire 1   # stops its routines, and drops their open tasks
 
 The command `fab` controls the store: one SQLite file with the tasks, the routines, the objectives, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. The builder needs the token of the agent in `FAB_OAUTH_TOKEN`, or in `~/.config/fab/env`. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Each command that changes the store, other than `fab tick`, needs an actor: set `FAB_ACTOR` or `--actor` to name who runs it, for example `owner`, or the name of an overseer agent. The actor is a name, not a proof, so no answer in the store approves a change to a protected path. Only a review on GitHub by the account of the owner (`FAB_OWNER`, by default the owner of the repository) approves it, for the commit that it reviews. GitHub does not let an account review its own pull request, so the fab needs a GitHub account of its own: while it uses the account of the owner, a protected change waits. `fab tick` records its own changes as the actor `fab`, the tasks, decisions, and assessments that a builder writes as the actor `builder/task-<id>`, and the tasks of a routine as the actor `routine/<id>`. `fab tick` does not run the checks or the review, which CI runs, and does not repeat: the loop runs it again.
 
+A task is open, done, or dropped. Done means that its work happened, and dropped means that nobody needs its work, for example because its plan changed, or another task does its work. The tick starts only open tasks. The owner and overseers change tasks with the command `fab`. A builder cannot edit or drop a task: it only adds tasks.
+
+```sh
+fab task add --title "Write the store" --body "Use SQLite."
+fab task list --state all    # open, done, dropped, or all; open by default
+fab task edit 1 --title "Write the store in SQLite"    # an open task; --body too
+fab task drop 1 --reason "Task 3 does its work."
+fab task done 2
+```
+
+The event of an edit keeps the old and the new text, and the event of a drop keeps the reason.
+
 `fab ui` serves read-only web pages about the store and the runs: the open decisions, the running runs, the tasks, the routines with their tasks and events, the objectives with their assessments and the tasks that they added, the events, and each run with its report, prompt, and transcript. It listens on `127.0.0.1:7070`. `--addr` or `FAB_UI_ADDR` changes the address, which must be a loopback address. The UI has no authentication, so reach it from another host through an SSH tunnel: run `ssh -N -L 7070:127.0.0.1:7070 <host>`, and then open `http://localhost:7070/`. The UI needs the repository in `--repo` or `FAB_REPO`, for the links to pull requests. It needs the token of the agent, as the tick does, to remove it from the text that it shows. It opens the store read-only, and does not change any file. When the file of its binary changes, it runs the new file in its own process, with the same arguments, so that it runs the newest build: [`factory/README.md`](factory/README.md#run-the-ui) says how to run it as a service.
 
 Beads is an established tool that could replace the store. The fab does not use it, because the fab needs one writer that checks each change and records an event in the same transaction. GitHub has a merge queue that could replace the merge queue of the tick, but GitHub offers it only for a repository that an organization owns.
