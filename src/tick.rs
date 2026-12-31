@@ -446,8 +446,9 @@ the file $FAB_OUT/tasks.json. If the task needs a decision by the owner, write a
 \"question\", \"options\" (an array of strings), and \"recommendation\" to $FAB_OUT/decision.json, and \
 stop. This session resumes with the answer.
 
-The sandbox shows the host read-only. It hides /home, /root, /tmp, /run/user, and the home of the \
-user, where the store of the fab and the runs of the tasks are by default. Do not read the store, \
+The sandbox shows the host read-only. Of the host, only this checkout, your home directory, and \
+$FAB_OUT are writable. The sandbox hides /home, /root, /tmp, /run/user, and the home of the user, \
+where the store of the fab and the runs of the tasks are by default. Do not read the store, \
 the other tasks, or their runs, even where you can see them. Each task that you add must be work \
 that a builder in the same sandbox can do. Other work, such as work on the host or on GitHub, goes \
 in a decision for the owner. Never read the transcripts of agent sessions.
