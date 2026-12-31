@@ -249,6 +249,17 @@ fn clean(head: &str) -> gate::PullRequest {
 }
 
 #[test]
+fn the_first_prompt_says_what_the_sandbox_hides() {
+    let mut fab = Fab::new();
+    fab.add("One");
+    fab.tick();
+    let prompt = fab.last_prompt();
+    assert!(prompt.contains("The sandbox hides the home of the user"));
+    assert!(prompt.contains("a builder in the same sandbox can do"));
+    assert!(prompt.contains("Never read the transcripts of agent sessions"));
+}
+
+#[test]
 fn a_tick_starts_open_tasks_up_to_the_slots() {
     let mut fab = Fab::new();
     fab.add("One");

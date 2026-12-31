@@ -371,6 +371,11 @@ the file $FAB_OUT/tasks.json. If the task needs a decision by the owner, write a
 \"question\", \"options\" (an array of strings), and \"recommendation\" to $FAB_OUT/decision.json, and \
 stop. This session resumes with the answer.
 
+The sandbox hides the home of the user, the store of the fab, the other tasks and their runs, and \
+the rest of the host. You cannot act on GitHub. So each task that you add must be work that a \
+builder in the same sandbox can do. Work that needs the host, the store, the runs, or GitHub goes in \
+a decision for the owner. Never read the transcripts of agent sessions.
+
 Your final message is your report. Say what you did, what remains, and what you did not verify.
 
 ## Task {}: {}
