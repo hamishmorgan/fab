@@ -28,6 +28,8 @@ pub struct Routine {
     /// The id of the newest event that the event trigger took or skipped.
     pub seen: i64,
     pub created_at: String,
+    /// The objective that the tasks of the routine assess.
+    pub objective: Option<i64>,
 }
 
 /// What fires a routine.
@@ -46,7 +48,7 @@ pub struct Details {
     pub tasks: Vec<Task>,
 }
 
-const COLUMNS: &str = "id, title, body, every, event, state, fired_at, seen, created_at";
+const COLUMNS: &str = "id, title, body, every, event, state, fired_at, seen, created_at, objective";
 
 /// Reads an interval in a short form, such as `90s`, `30m`, `6h`, or `1d`, as seconds.
 pub fn parse_every(text: &str) -> Result<u64> {
@@ -72,21 +74,34 @@ pub fn add(
     body: &str,
     trigger: &Trigger,
 ) -> Result<Routine> {
+    store.change(|tx| insert(tx, actor, title, body, trigger, None))
+}
+
+/// Adds an active routine in a transaction. The routine of an objective gives the objective.
+pub(crate) fn insert(
+    tx: &Transaction,
+    actor: &str,
+    title: &str,
+    body: &str,
+    trigger: &Trigger,
+    objective: Option<i64>,
+) -> Result<Routine> {
     let (every, kind) = match trigger {
         Trigger::Every(seconds) => (Some(i64::try_from(*seconds)?), None),
         Trigger::Event(kind) => (None, Some(kind.as_str())),
     };
-    store.change(|tx| {
-        tx.execute(
-            "INSERT INTO routines (title, body, every, event) VALUES (?1, ?2, ?3, ?4)",
-            params![title, body, every, kind],
-        )?;
-        let id = tx.last_insert_rowid();
-        let data = json!({"title": title, "body": body, "every": every, "event": kind});
-        event::record(tx, actor, "routine.added", &subject(id), &data)?;
-        skip_old_events(tx, id)?;
-        get_in(tx, id)
-    })
+    tx.execute(
+        "INSERT INTO routines (title, body, every, event, objective) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![title, body, every, kind, objective],
+    )?;
+    let id = tx.last_insert_rowid();
+    let mut data = json!({"title": title, "body": body, "every": every, "event": kind});
+    if let Some(objective) = objective {
+        data["objective"] = json!(objective);
+    }
+    event::record(tx, actor, "routine.added", &subject(id), &data)?;
+    skip_old_events(tx, id)?;
+    get_in(tx, id)
 }
 
 /// The routines, oldest first.
@@ -114,17 +129,31 @@ pub fn stop(store: &mut Store, actor: &str, id: i64) -> Result<Routine> {
         if get_in(tx, id)?.state != "active" {
             bail!("routine {id} is not active");
         }
-        tx.execute("UPDATE routines SET state = 'stopped' WHERE id = ?1", [id])?;
-        event::record(tx, actor, "routine.stopped", &subject(id), &json!({}))?;
+        stop_in(tx, actor, id)?;
         get_in(tx, id)
     })
 }
 
+/// Stops a routine in a transaction.
+pub(crate) fn stop_in(tx: &Transaction, actor: &str, id: i64) -> Result<()> {
+    tx.execute("UPDATE routines SET state = 'stopped' WHERE id = ?1", [id])?;
+    event::record(tx, actor, "routine.stopped", &subject(id), &json!({}))
+}
+
 /// Starts a stopped routine again. An event trigger skips the events from while it was stopped.
+/// The routine of a retired objective does not start.
 pub fn start(store: &mut Store, actor: &str, id: i64) -> Result<Routine> {
     store.change(|tx| {
-        if get_in(tx, id)?.state != "stopped" {
+        let routine = get_in(tx, id)?;
+        if routine.state != "stopped" {
             bail!("routine {id} is not stopped");
+        }
+        if let Some(objective) = routine.objective
+            && crate::objective::get_in(tx, objective)?
+                .retired_at
+                .is_some()
+        {
+            bail!("routine {id} assesses objective {objective}, which is retired");
         }
         tx.execute("UPDATE routines SET state = 'active' WHERE id = ?1", [id])?;
         event::record(tx, actor, "routine.started", &subject(id), &json!({}))?;
@@ -244,6 +273,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Routine> {
         fired_at: row.get(6)?,
         seen: row.get(7)?,
         created_at: row.get(8)?,
+        objective: row.get(9)?,
     })
 }
 

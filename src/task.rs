@@ -99,10 +99,15 @@ pub fn done(store: &mut Store, actor: &str, id: i64) -> Result<Task> {
         if get_in(tx, id)?.state != "open" {
             bail!("task {id} is not open");
         }
-        tx.execute("UPDATE tasks SET state = 'done' WHERE id = ?1", [id])?;
-        event::record(tx, actor, "task.done", &subject(id), &json!({}))?;
+        done_in(tx, actor, id)?;
         get_in(tx, id)
     })
+}
+
+/// Marks a task as done in a transaction.
+pub(crate) fn done_in(tx: &Transaction, actor: &str, id: i64) -> Result<()> {
+    tx.execute("UPDATE tasks SET state = 'done' WHERE id = ?1", [id])?;
+    event::record(tx, actor, "task.done", &subject(id), &json!({}))
 }
 
 /// The tasks in `states`, oldest first.
