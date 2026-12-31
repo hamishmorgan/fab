@@ -6,7 +6,7 @@ The [charter](charter/README.md) says what good looks like. It is the source of 
 
 ## How it works
 
-1. A task in the store is work for the fab. The owner and overseers add tasks with the command `fab`. A builder can add tasks too.
+1. A task in the store is work for the fab. The owner and overseers add tasks with the command `fab`. A builder can add tasks too: subtasks of its own task. The tick does not add a subtask again while an open subtask of the same task has its title.
 2. The loop runs `fab tick`, and then pauses for a minute. The tick starts a builder agent in a sandbox for each open task, up to the number of slots (`FAB_SLOTS`), the most runs at the same time. The tick opens a pull request with the commits of the builder.
 3. CI runs the checks, and then the review. The tick resumes the builder with the failed checks, the blocking findings, and conflicts. A builder that waits gives up its sandbox. The tick has no cap on the runs of a builder: the builder writes a decision when its attempts do not narrow the problem, and the tick asks the owner when a fix run gives the same commit again.
 4. When the checks pass and the review has no blocking findings, the tick merges the change, at most one change in each tick. A change to a protected path waits for a review on GitHub by the owner that approves its newest commit.
