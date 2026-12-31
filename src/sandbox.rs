@@ -149,8 +149,7 @@ echo $? > "$RUN/exit"
                 "--tmpfs",
                 "/root",
             ])
-            // A read-only socket still connects. A container engine can mount the host, so hide its
-            // sockets.
+            // A container engine can mount the host.
             .args(engine_sockets().iter().flat_map(|socket| {
                 [
                     "--ro-bind".to_string(),

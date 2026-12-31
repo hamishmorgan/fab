@@ -20,6 +20,8 @@ struct FakeForge {
     updated: RefCell<Vec<i64>>,
     merged: RefCell<Vec<(i64, String)>>,
     review_requests: RefCell<Vec<i64>>,
+    /// GitHub refuses each review request, as for a pull request of the owner.
+    refuse_reviews: std::cell::Cell<bool>,
 }
 
 impl Forge for FakeForge {
@@ -55,6 +57,9 @@ impl Forge for FakeForge {
     }
     fn request_review(&self, number: i64) -> Result<()> {
         self.review_requests.borrow_mut().push(number);
+        if self.refuse_reviews.get() {
+            anyhow::bail!("an account cannot review its own pull request");
+        }
         Ok(())
     }
     fn merge(&self, number: i64, head: &str) -> Result<()> {
@@ -658,4 +663,23 @@ fn the_run_of_a_dropped_task_opens_no_pull_request() {
     assert!(fab.forge.opened.borrow().is_empty());
     assert!(fab.open_decisions().is_empty());
     assert!(session::open_runs(&fab.store).unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_review_request_leaves_the_change_waiting() {
+    let mut fab = Fab::new();
+    fab.forge.refuse_reviews.set(true);
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    for _ in 0..3 {
+        fab.tick();
+    }
+    assert_eq!(fab.failures(), 0);
+    assert!(fab.open_decisions().is_empty());
+    assert_eq!(
+        *fab.forge.review_requests.borrow(),
+        vec![101],
+        "asked once for the head"
+    );
+    assert_eq!(fab.starts(), 1);
+    assert!(fab.forge.merged.borrow().is_empty());
 }
