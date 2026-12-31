@@ -36,7 +36,7 @@ cron or a systemd timer could add tasks on a schedule. The fab does not use them
 
 ## Queue work with after
 
-A task can wait for other tasks. The tick takes no step for a task while a task that it waits for is open: it starts no run for it, and merges nothing for it. A task that waits takes no slot. A done task no longer blocks.
+A task can wait for other tasks. The tick takes no step for a task while a task that it waits for is open: it starts no run for it, and merges nothing for it. A task that waits takes no slot. A task that is done or dropped no longer blocks.
 
 - `fab task add --title <title> --after 6,7` adds a task that waits for tasks 6 and 7.
 - `fab task wait <id> --after <ids>` makes an open task wait for more tasks, and `fab task unwait <id> --after <ids>` ends waits.
