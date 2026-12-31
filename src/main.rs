@@ -221,7 +221,10 @@ fn run(cli: Cli) -> Result<()> {
                 timeout,
                 author: forge.author()?,
             };
-            let settings = tick::Settings { slots };
+            let settings = tick::Settings {
+                slots,
+                now: fab::now(),
+            };
             tick::tick(&mut store, &forge, &runner, &settings)?;
             let after = event::Filter {
                 after: before,

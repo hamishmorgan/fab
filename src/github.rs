@@ -156,7 +156,7 @@ impl Forge for GitHub {
             level,
             head,
             approved: approval,
-            age: now().saturating_sub(committed),
+            age: crate::now().saturating_sub(committed),
         })
     }
 
@@ -412,13 +412,6 @@ fn run(command: &mut Command) -> Result<String> {
         );
     }
     Ok(String::from_utf8(out.stdout)?)
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 /// The newest entry of a type in the `statusCheckRollup` of a pull request, whose field `key` is

@@ -131,6 +131,8 @@ struct Fab {
     forge: FakeForge,
     runner: FakeRunner,
     slots: usize,
+    /// The time of the next tick, in seconds since 1970.
+    now: u64,
 }
 
 impl Fab {
@@ -143,6 +145,7 @@ impl Fab {
             forge: FakeForge::default(),
             runner: FakeRunner::default(),
             slots: 2,
+            now: 1_800_000_000,
         }
     }
 
@@ -157,7 +160,10 @@ impl Fab {
             &mut self.store,
             &self.forge,
             &self.runner,
-            &Settings { slots: self.slots },
+            &Settings {
+                slots: self.slots,
+                now: self.now,
+            },
         )
         .unwrap();
     }
@@ -792,4 +798,106 @@ fn an_open_notice_does_not_stop_a_question_about_an_error() {
             .question
             .contains("cannot read the pull request")
     );
+}
+
+/// The report of a run that stopped at the 5-hour usage limit, as the agent gives it.
+const LIMIT: &str = "You've hit your 5-hour limit · resets 8:50pm (Europe/London)";
+
+fn limited(resets_at: Option<u64>) -> Output {
+    Output {
+        resets_at,
+        ..Fab::report(LIMIT)
+    }
+}
+
+#[test]
+fn a_run_at_the_usage_limit_waits_for_the_reset_and_resumes_with_the_same_reason() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.review = Outcome::Failure);
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(task, None, limited(Some(fab.now + 3600)));
+    fab.tick();
+    // No question for the owner, and no runs until the reset, also for other tasks.
+    fab.add("Two");
+    fab.now += 3599;
+    fab.tick();
+    assert!(fab.open_decisions().is_empty());
+    assert_eq!(fab.starts(), 2);
+
+    fab.now += 1;
+    fab.tick();
+    assert_eq!(fab.starts(), 4);
+    {
+        let started = fab.runner.started.borrow();
+        assert_eq!(started[2].task, task);
+        assert!(started[2].resume);
+        assert!(started[2].prompt.contains("usage limit"));
+    }
+    let runs = session::runs(&fab.store, task).unwrap();
+    assert_eq!(runs.last().unwrap().reason, "fix-review");
+
+    // The retry ends as any run does.
+    fab.end(task, None, Fab::report("No idea."));
+    fab.tick();
+    assert_eq!(fab.open_decisions().len(), 1);
+}
+
+#[test]
+fn a_run_at_the_usage_limit_with_no_reset_time_waits_for_a_while() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, None, limited(None));
+    fab.tick();
+    fab.now += WAIT - 1;
+    fab.tick();
+    assert!(fab.open_decisions().is_empty());
+    assert_eq!(fab.starts(), 1);
+    fab.now += 1;
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    let runs = session::runs(&fab.store, task).unwrap();
+    assert_eq!(runs.last().unwrap().reason, "start");
+}
+
+#[test]
+fn a_report_that_only_mentions_the_usage_limit_is_not_a_stop_at_the_limit() {
+    assert!(at_limit(LIMIT));
+    assert!(!at_limit(&format!(
+        "The run of task 14 ended with \"{LIMIT}\"."
+    )));
+    assert!(!at_limit("Done."));
+}
+
+#[test]
+fn a_retry_after_the_usage_limit_that_did_not_start_is_tried_again() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.review = Outcome::Failure);
+    fab.tick();
+    fab.end(task, None, limited(Some(fab.now + 60)));
+    fab.tick();
+    fab.now += 60;
+    fab.runner.fail_start.set(true);
+    fab.tick();
+    fab.tick();
+    assert!(fab.open_decisions().is_empty());
+    assert_eq!(fab.starts(), 3);
+    let runs = session::runs(&fab.store, task).unwrap();
+    assert_eq!(runs.last().unwrap().reason, "fix-review");
+}
+
+#[test]
+fn a_retry_after_the_usage_limit_that_fails_each_time_goes_to_the_owner_once() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, None, limited(Some(fab.now + 60)));
+    fab.tick();
+    fab.now += 60;
+    fab.runner.break_start.set(true);
+    fab.tick();
+    fab.tick();
+    fab.tick();
+    assert_eq!(fab.open_decisions().len(), 1);
 }
