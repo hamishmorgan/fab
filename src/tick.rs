@@ -145,10 +145,11 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
         subject: Some(task::subject(task)),
         ..Default::default()
     };
-    // A failed start records the start and the end of its run, so look past them.
+    // A failed start records the start and the end of its run, and a failed retry after the usage
+    // limit records the limit again, so look past them.
     let again = event::list(store, &filter)?
         .iter()
-        .rfind(|e| e.kind != "run.started" && e.kind != "run.ended")
+        .rfind(|e| !["run.started", "run.ended", "run.limited"].contains(&e.kind.as_str()))
         .is_some_and(|e| e.kind == "tick.failed" && e.data["error"] == error.as_str());
     record(store, task, "tick.failed", json!({"error": error}))?;
     let open = decision::for_task(store, task)?
@@ -228,7 +229,13 @@ fn step(
         // The run did not do its work, so the same session resumes it, with the same reason.
         if *busy < settings.slots {
             let session = session.expect("a run has a session");
-            begin(store, runner, &session, &task, &why, LIMITED)?;
+            if let Err(err) = begin(store, runner, &session, &task, &why, LIMITED) {
+                // A retry that did not start did not do the work either, so the next tick tries
+                // again, with no wait.
+                let data = json!({"run": null, "reason": why, "until": settings.now});
+                record(store, id, "run.limited", data)?;
+                return Err(err);
+            }
             *busy += 1;
         }
         return Ok(());
