@@ -13,6 +13,7 @@ mod routine;
 mod run;
 mod server;
 mod task;
+mod tasks;
 mod transcript;
 
 use crate::Store;
@@ -59,6 +60,11 @@ impl Ui {
     fn route(&self, store: &Store, path: &str, query: &str) -> Result<Option<Response>> {
         if path == "/" {
             return Ok(Some(ok(overview::page(self, store)?)));
+        }
+        if path == "/tasks" {
+            let state = param(query, "state");
+            let before = param(query, "before").and_then(|b| b.parse().ok());
+            return Ok(Some(ok(tasks::page(self, store, state, before)?)));
         }
         if let Some(id) = id(path, "/tasks/") {
             return Ok(task::page(self, store, id)?.map(ok));
