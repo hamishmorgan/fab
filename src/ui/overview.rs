@@ -8,7 +8,7 @@ use crate::{Store, decision, event, session};
 use anyhow::Result;
 
 /// The number of events that the overview shows.
-const EVENTS: usize = 20;
+pub(super) const EVENTS: u32 = 20;
 
 pub fn page(ui: &Ui, store: &Store) -> Result<String> {
     let mut html = Html::new(&ui.token);
@@ -60,15 +60,12 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
     tree(&mut html, &tasks, &roots);
 
     html.raw("<h2>Newest events</h2>\n<p>");
-    html.link("/events", "All events").raw("</p>\n");
-    let all = event::Filter {
-        subject: None,
-        after: None,
+    html.link("/events", "More events").raw("</p>\n");
+    let newest = event::Filter {
+        limit: Some(EVENTS),
+        ..Default::default()
     };
-    parts::events(
-        &mut html,
-        event::list(store, &all)?.iter().rev().take(EVENTS),
-    );
+    parts::events(&mut html, event::list(store, &newest)?.iter().rev());
     Ok(html.page("The fab"))
 }
 

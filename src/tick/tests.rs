@@ -191,10 +191,7 @@ impl Fab {
 
     /// The number of errors that the tick recorded.
     fn failures(&self) -> usize {
-        let all = crate::event::Filter {
-            subject: None,
-            after: None,
-        };
+        let all = crate::event::Filter::default();
         crate::event::list(&self.store, &all)
             .unwrap()
             .iter()
@@ -346,7 +343,7 @@ fn a_builder_can_add_tasks_and_ask_a_decision() {
         &fab.store,
         &event::Filter {
             subject: Some("task/2".into()),
-            after: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -548,7 +545,7 @@ fn the_end_of_a_run_records_its_usage_and_report() {
         &fab.store,
         &crate::event::Filter {
             subject: Some(task::subject(task)),
-            after: None,
+            ..Default::default()
         },
     )
     .unwrap();

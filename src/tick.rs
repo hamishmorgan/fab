@@ -131,7 +131,7 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
     let error = format!("{err:#}");
     let filter = event::Filter {
         subject: Some(task::subject(task)),
-        after: None,
+        ..Default::default()
     };
     // A failed start records the start and the end of its run, so look past them.
     let again = event::list(store, &filter)?
@@ -506,7 +506,7 @@ fn finish(
 fn reported(store: &Store, task: i64) -> Result<Option<String>> {
     let filter = event::Filter {
         subject: Some(task::subject(task)),
-        after: None,
+        ..Default::default()
     };
     Ok(event::list(store, &filter)?
         .iter()

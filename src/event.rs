@@ -21,11 +21,15 @@ pub struct Event {
 }
 
 /// Which events to read.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Filter {
     pub subject: Option<String>,
     /// Only events with a larger id. A reader that polls gives the last id it read.
     pub after: Option<i64>,
+    /// Only events with a smaller id. A reader that pages back gives the oldest id it read.
+    pub before: Option<i64>,
+    /// At most this number of events: the newest that match.
+    pub limit: Option<u32>,
 }
 
 /// Records an event, in the transaction of the change that it describes.
@@ -47,10 +51,16 @@ pub(crate) fn record(
 pub fn list(store: &Store, filter: &Filter) -> Result<Vec<Event>> {
     let mut stmt = store.conn().prepare(
         "SELECT id, at, actor, kind, subject, data FROM events
-         WHERE (?1 IS NULL OR subject = ?1) AND id > coalesce(?2, 0) ORDER BY id",
+         WHERE (?1 IS NULL OR subject = ?1) AND id > coalesce(?2, 0)
+         AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT coalesce(?4, -1)",
     )?;
-    let rows = stmt.query_map(params![filter.subject, filter.after], from_row)?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let params = params![filter.subject, filter.after, filter.before, filter.limit];
+    let mut events = stmt
+        .query_map(params, from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    // The query reads newest first, so that the limit keeps the newest.
+    events.reverse();
+    Ok(events)
 }
 
 fn from_row(row: &Row) -> rusqlite::Result<Event> {
@@ -63,4 +73,43 @@ fn from_row(row: &Row) -> rusqlite::Result<Event> {
         subject: row.get(4)?,
         data: serde_json::from_str(&data).unwrap_or(Value::String(data)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store_with_tasks(n: usize) -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("store.db")).unwrap();
+        for i in 0..n {
+            crate::task::add(&mut store, "tester", &format!("Task {i}"), "", None).unwrap();
+        }
+        (dir, store)
+    }
+
+    fn ids(store: &Store, filter: &Filter) -> Vec<i64> {
+        list(store, filter).unwrap().iter().map(|e| e.id).collect()
+    }
+
+    #[test]
+    fn a_limit_keeps_the_newest_events_oldest_first() {
+        let (_dir, store) = store_with_tasks(5);
+        let filter = Filter {
+            limit: Some(2),
+            ..Filter::default()
+        };
+        assert_eq!(ids(&store, &filter), vec![4, 5]);
+    }
+
+    #[test]
+    fn before_keeps_only_events_with_a_smaller_id() {
+        let (_dir, store) = store_with_tasks(5);
+        let filter = Filter {
+            before: Some(4),
+            limit: Some(2),
+            ..Filter::default()
+        };
+        assert_eq!(ids(&store, &filter), vec![2, 3]);
+    }
 }

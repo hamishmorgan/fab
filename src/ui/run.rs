@@ -18,7 +18,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
     // The end of the run records its usage and the report.
     let filter = event::Filter {
         subject: Some(task::subject(run.task)),
-        after: None,
+        ..Default::default()
     };
     let ended = event::list(store, &filter)?
         .into_iter()

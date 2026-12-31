@@ -188,9 +188,14 @@ fn run(cli: Cli) -> Result<()> {
                 print(&decision::answer(&mut store, actor()?, id, &answer)?)
             }
         },
-        Command::Events { subject, after } => {
-            print(&event::list(&store, &event::Filter { subject, after })?)
-        }
+        Command::Events { subject, after } => print(&event::list(
+            &store,
+            &event::Filter {
+                subject,
+                after,
+                ..Default::default()
+            },
+        )?),
         Command::Tick {
             repo,
             owner,
@@ -198,11 +203,11 @@ fn run(cli: Cli) -> Result<()> {
             model,
             timeout,
         } => {
-            let all = event::Filter {
-                subject: None,
-                after: None,
+            let newest = event::Filter {
+                limit: Some(1),
+                ..Default::default()
             };
-            let before = event::list(&store, &all)?.last().map(|e| e.id);
+            let before = event::list(&store, &newest)?.last().map(|e| e.id);
             let home = layout::default_home().context("set FAB_HOME or HOME")?;
             let layout = Layout { home };
             let owner =
@@ -219,8 +224,8 @@ fn run(cli: Cli) -> Result<()> {
             let settings = tick::Settings { slots };
             tick::tick(&mut store, &forge, &runner, &settings)?;
             let after = event::Filter {
-                subject: None,
                 after: before,
+                ..Default::default()
             };
             print(&event::list(&store, &after)?)
         }
