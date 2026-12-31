@@ -283,8 +283,6 @@ fn step(
                 if why == gate::NEEDS_APPROVAL {
                     // Only a review by the owner on the forge approves: no answer in the store
                     // proves who gave it. The task waits for no decision.
-                    // GitHub refuses the request while the fab uses the account of the owner. The
-                    // change then waits all the same.
                     let refused = forge.request_review(pr).err().map(|e| format!("{e:#}"));
                     record(
                         store,
