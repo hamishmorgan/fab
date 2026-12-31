@@ -4,7 +4,7 @@ use crate::gate::{self, Mergeable, Outcome, Step};
 use crate::layout::Layout;
 use crate::session::Run;
 use crate::tick::{Forge, Pushed};
-use crate::trust::Record;
+use crate::trust::{Level, Record};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::io::Write;
@@ -108,21 +108,13 @@ impl Forge for GitHub {
             ])?
             .trim()
             .parse()?;
-        // The trust record comes from the default branch, so a change cannot weaken its own gate.
-        let record = Record::parse(&self.gh(&[
-            "api",
-            "-H",
-            "Accept: application/vnd.github.raw",
-            &format!("repos/{}/contents/trust?ref=main", self.repo),
-        ])?)?;
-        // A rename counts at its old path and at its new path.
-        let paths = self.gh(&[
-            "api",
-            "--paginate",
-            &format!("repos/{}/pulls/{number}/files", self.repo),
-            "--jq",
-            ".[] | .filename, (.previous_filename // empty)",
-        ])?;
+        // The mirror has each change whole: the API of GitHub gives at most 3000 files of a pull
+        // request. GitHub can make a head, for example when it updates a branch, so get it.
+        let mirror = self.layout.mirror();
+        if git(&mirror, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_err() {
+            git(&mirror, &["fetch", "-q", "--no-tags", "origin", &head])?;
+        }
+        let level = level(&mirror, &head)?;
         let committed = pr["commits"]
             .as_array()
             .and_then(|c| c.last())
@@ -141,7 +133,7 @@ impl Forge for GitHub {
             behind: behind > 0,
             checks: checks_outcome,
             review: review_outcome,
-            level: record.level(paths.lines()),
+            level,
             head,
             approved: None,
             age: now().saturating_sub(committed),
@@ -278,13 +270,27 @@ impl Forge for GitHub {
                 ))
             }
             Step::FixReview => {
-                let review = self.gh(&[
+                // --slurp gives one array of the pages, so the newest review is the last of all pages.
+                let pages: Value = serde_json::from_str(&self.gh(&[
                     "api",
                     "--paginate",
+                    "--slurp",
                     &format!("repos/{}/issues/{number}/comments", self.repo),
-                    "--jq",
-                    r#"[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- fab-review: ")))] | last | .body"#,
-                ])?;
+                ])?)?;
+                let review = pages
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .rfind(|c| {
+                        c["user"]["login"] == "github-actions[bot]"
+                            && c["body"]
+                                .as_str()
+                                .is_some_and(|b| b.starts_with("<!-- fab-review: "))
+                    })
+                    .and_then(|c| c["body"].as_str())
+                    .unwrap_or("The review comment is not available.");
                 Ok(format!(
                     "## The review found defects\n\nAn independent review found defects in your pull request. Fix each blocking finding. If you do not agree with a finding, write your reason in the change, where a reader of the code sees it. You can leave findings that do not block, and name them in your report.\n\n{review}"
                 ))
@@ -298,6 +304,23 @@ impl Forge for GitHub {
 }
 
 /// Runs git in `dir`, a repository that code owns.
+/// The trust level of the change from the default branch to `head`, in a repository that has
+/// both. The trust record comes from the default branch, so a change cannot weaken its own gate.
+fn level(repo: &Path, head: &str) -> Result<Level> {
+    let record = Record::parse(&git(repo, &["show", "main:trust"])?)?;
+    // Without rename detection, a rename counts at its old path and at its new path.
+    let paths = git(
+        repo,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-only",
+            &format!("main...{head}"),
+        ],
+    )?;
+    Ok(record.level(paths.lines()))
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     run(Command::new("git")
         .arg("-C")
@@ -355,7 +378,69 @@ fn seconds(time: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::seconds;
+    use super::*;
+
+    fn commit(repo: &Path, files: &[(&str, &str)], message: &str) -> String {
+        for (path, text) in files {
+            std::fs::write(repo.join(path), text).unwrap();
+        }
+        git(repo, &["add", "-A"]).unwrap();
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        )
+        .unwrap();
+        git(repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    #[test]
+    fn the_level_of_a_change_counts_renames_at_both_paths_and_uses_the_record_of_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        commit(
+            repo,
+            &[
+                ("trust", "trust protected\ngate.rs protected\n"),
+                ("gate.rs", "gate\n"),
+                ("a.md", "a\n"),
+            ],
+            "seed",
+        );
+        git(repo, &["checkout", "-q", "-b", "change"]).unwrap();
+        let doc = commit(repo, &[("a.md", "b\n")], "doc");
+        assert_eq!(level(repo, &doc).unwrap(), Level::Standard);
+        git(repo, &["mv", "gate.rs", "weak.rs"]).unwrap();
+        let renamed = commit(repo, &[], "rename");
+        assert_eq!(level(repo, &renamed).unwrap(), Level::Protected);
+        git(repo, &["checkout", "-q", &doc]).unwrap();
+        let weakened = commit(repo, &[("trust", "")], "weaken");
+        assert_eq!(
+            level(repo, &weakened).unwrap(),
+            Level::Protected,
+            "trust is in its own record"
+        );
+        git(repo, &["checkout", "-q", "main"]).unwrap();
+        let ahead = commit(repo, &[("gate.rs", "new gate\n")], "main moves");
+        assert_ne!(ahead, doc);
+        assert_eq!(
+            level(repo, &doc).unwrap(),
+            Level::Standard,
+            "only the changes of the branch count"
+        );
+    }
 
     #[test]
     fn a_utc_time_gives_its_seconds_since_1970() {

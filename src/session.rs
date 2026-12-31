@@ -145,14 +145,15 @@ pub fn start_run(store: &mut Store, actor: &str, task: i64, reason: &str) -> Res
     })
 }
 
-/// Records the end of a run, with the exit status of the agent, or none if the host lost it, and
-/// the usage of the run, which gives its cost.
+/// Records the end of a run, with the exit status of the agent, or none if the host lost it, the
+/// usage of the run, which gives its cost, and the report of the builder.
 pub fn end_run(
     store: &mut Store,
     actor: &str,
     run: &Run,
     exit: Option<i64>,
     usage: &serde_json::Value,
+    report: &str,
 ) -> Result<()> {
     store.change(|tx| {
         tx.execute(
@@ -164,7 +165,7 @@ pub fn end_run(
             actor,
             "run.ended",
             &task::subject(run.task),
-            &json!({"run": run.id, "exit": exit, "usage": usage}),
+            &json!({"run": run.id, "exit": exit, "usage": usage, "report": report}),
         )
     })
 }

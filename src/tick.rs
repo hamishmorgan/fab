@@ -361,7 +361,14 @@ fn begin(
     };
     let run = session::start_run(store, ACTOR, session.task, why)?;
     if let Err(err) = runner.start(&run, &session.agent_session, resume, &prompt) {
-        session::end_run(store, ACTOR, &run, None, &serde_json::Value::Null)?;
+        session::end_run(
+            store,
+            ACTOR,
+            &run,
+            None,
+            &serde_json::Value::Null,
+            &format!("The run did not start: {err:#}"),
+        )?;
         return Err(err);
     }
     Ok(())
@@ -409,7 +416,7 @@ fn finish(
         }
         (_, pr) => pr.is_some(),
     };
-    session::end_run(store, ACTOR, run, exit, &output.usage)?;
+    session::end_run(store, ACTOR, run, exit, &output.usage, &output.report)?;
     let actor = format!("builder/task-{id}");
     let mut added = Vec::new();
     for new in &output.tasks {

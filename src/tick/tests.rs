@@ -476,7 +476,7 @@ fn after_an_approval_the_tick_asks_about_the_next_step_for_the_owner() {
 }
 
 #[test]
-fn the_end_of_a_run_records_its_usage() {
+fn the_end_of_a_run_records_its_usage_and_report() {
     let mut fab = Fab::new();
     let task = fab.add("One");
     fab.tick();
@@ -500,6 +500,7 @@ fn the_end_of_a_run_records_its_usage() {
     .unwrap();
     let ended = events.iter().find(|e| e.kind == "run.ended").unwrap();
     assert_eq!(ended.data["usage"], usage);
+    assert_eq!(ended.data["report"], "Done.");
 }
 
 #[test]
