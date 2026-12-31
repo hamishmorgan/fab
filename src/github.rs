@@ -4,7 +4,7 @@ use crate::gate::{self, Mergeable, Outcome, Step};
 use crate::layout::Layout;
 use crate::sandbox::Author;
 use crate::session::Run;
-use crate::tick::Forge;
+use crate::tick::{Forge, Update};
 use crate::trust::{Level, Record};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -260,14 +260,13 @@ impl Forge for GitHub {
         Ok(())
     }
 
-    fn update(&self, number: i64) -> Result<()> {
-        self.gh(&[
+    fn update(&self, number: i64) -> Result<Update> {
+        updated(self.gh(&[
             "api",
             "-X",
             "PUT",
             &format!("repos/{}/pulls/{number}/update-branch", self.repo),
-        ])?;
-        Ok(())
+        ]))
     }
 
     fn merge(&self, number: i64, head: &str) -> Result<()> {
@@ -337,6 +336,18 @@ impl Forge for GitHub {
                     .to_string(),
             ),
         }
+    }
+}
+
+/// The result of an update, from the result of `gh api` for `update-branch`.
+fn updated(result: Result<String>) -> Result<Update> {
+    match result {
+        Ok(_) => Ok(Update::Done),
+        // GitHub answers HTTP 422, and `gh` writes its message to stderr.
+        Err(err) if format!("{err:#}").contains("merge conflict between base and head") => {
+            Ok(Update::Conflict)
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -461,6 +472,16 @@ mod tests {
         let author = noreply("hamishmorgan-fab", 42);
         assert_eq!(author.name, "hamishmorgan-fab");
         assert_eq!(author.email, "42+hamishmorgan-fab@users.noreply.github.com");
+    }
+
+    #[test]
+    fn only_a_merge_conflict_of_an_update_is_a_conflict() {
+        let error = |stderr: &str| anyhow::anyhow!("\"gh\" \"api\" failed: {stderr}");
+        let conflict = error("gh: merge conflict between base and head (HTTP 422)\n");
+        assert_eq!(updated(Err(conflict)).unwrap(), Update::Conflict);
+        let other = error("gh: Not Found (HTTP 404)\n");
+        assert!(updated(Err(other)).is_err());
+        assert_eq!(updated(Ok(String::new())).unwrap(), Update::Done);
     }
 
     fn commit(repo: &Path, files: &[(&str, &str)], message: &str) -> String {

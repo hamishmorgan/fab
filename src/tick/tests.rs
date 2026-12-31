@@ -24,6 +24,8 @@ struct FakeForge {
     break_pull_request: std::cell::Cell<bool>,
     /// GitHub refuses each review request, as for a pull request of the owner.
     refuse_reviews: std::cell::Cell<bool>,
+    /// Each update fails with a conflict.
+    update_conflicts: std::cell::Cell<bool>,
 }
 
 impl Forge for FakeForge {
@@ -56,9 +58,12 @@ impl Forge for FakeForge {
         self.comments.borrow_mut().push((number, body.into()));
         Ok(())
     }
-    fn update(&self, number: i64) -> Result<()> {
+    fn update(&self, number: i64) -> Result<Update> {
+        if self.update_conflicts.get() {
+            return Ok(Update::Conflict);
+        }
         self.updated.borrow_mut().push(number);
-        Ok(())
+        Ok(Update::Done)
     }
     fn request_review(&self, number: i64) -> Result<()> {
         self.review_requests.borrow_mut().push(number);
@@ -566,6 +571,26 @@ fn a_change_behind_the_default_branch_is_updated() {
     fab.tick();
     assert_eq!(*fab.forge.updated.borrow(), vec![101]);
     assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn an_update_that_conflicts_resumes_the_builder_with_the_conflict() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.behind = true);
+    fab.forge.update_conflicts.set(true);
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    assert!(fab.last_prompt().contains("feedback for #101: FixConflict"));
+    assert_eq!(fab.failures(), 0);
+    assert!(fab.open_decisions().is_empty());
+
+    // As for a conflict that the forge gives, a builder with no new commit goes to the owner.
+    fab.end(task, None, Fab::report("No idea."));
+    fab.tick();
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    assert_eq!(fab.failures(), 0);
+    assert_eq!(fab.open_decisions().len(), 1);
 }
 
 #[test]
