@@ -148,9 +148,11 @@ fn run(cli: Cli) -> Result<()> {
                 &mut store,
                 actor()?,
                 task,
-                &question,
-                &options,
-                recommendation.as_deref(),
+                &decision::Question {
+                    question,
+                    options,
+                    recommendation,
+                },
             )?),
             DecisionCommand::List { all } => print(&decision::list(&store, all)?),
             DecisionCommand::Answer { id, answer } => {

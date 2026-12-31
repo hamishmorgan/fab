@@ -48,7 +48,7 @@ pub struct Output {
     pub tasks: Vec<NewTask>,
     /// A question for the owner.
     #[serde(default)]
-    pub decision: Option<NewDecision>,
+    pub decision: Option<decision::Question>,
     /// The cost of the run, as the agent gives it: `cost_usd`, `turns`, and `duration_ms`.
     #[serde(default)]
     pub usage: serde_json::Value,
@@ -59,14 +59,6 @@ pub struct NewTask {
     pub title: String,
     #[serde(default)]
     pub body: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct NewDecision {
-    pub question: String,
-    #[serde(default)]
-    pub options: Vec<String>,
-    pub recommendation: Option<String>,
 }
 
 /// The state of a run.
@@ -157,16 +149,10 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
             let report = format!("The tick could not take the output of the run: {error}");
             session::end_run(store, ACTOR, run, None, &serde_json::Value::Null, &report)?;
         }
-        decision::ask(
-            store,
-            ACTOR,
-            task,
-            &format!(
-                "The tick fails for task {task} each time, with this error:\n\n{error}\n\nHow does the builder continue?"
-            ),
-            &stuck_options(task),
-            Some(GUIDE),
-        )?;
+        let question = format!(
+            "The tick fails for task {task} each time, with this error:\n\n{error}\n\nHow does the builder continue?"
+        );
+        decision::ask(store, ACTOR, task, &stuck(task, question))?;
     }
     Ok(())
 }
@@ -236,14 +222,8 @@ fn step(
     };
     let Some(pr) = session.pr else {
         // No run, no open decision, and no pull request: a start failed. The owner decides.
-        decision::ask(
-            store,
-            ACTOR,
-            id,
-            "The builder has no pull request and no run, for example because its start failed. How does the builder continue?",
-            &stuck_options(id),
-            Some(GUIDE),
-        )?;
+        let question = "The builder has no pull request and no run, for example because its start failed. How does the builder continue?";
+        decision::ask(store, ACTOR, id, &stuck(id, question.to_string()))?;
         return Ok(());
     };
     let state = forge.pull_request(pr)?;
@@ -260,29 +240,23 @@ fn step(
             session::forget_pr(store, ACTOR, id)?;
             let resume = "Write guidance: the builder resumes with the answer, and its next commits open a new pull request.";
             let drop = drop_task(id);
-            decision::ask(
-                store,
-                ACTOR,
-                id,
-                &format!("Pull request #{pr} closed without a merge. How does task {id} continue?"),
-                &[drop.clone(), resume.to_string()],
-                Some(&drop),
-            )?;
+            let question = decision::Question {
+                question: format!(
+                    "Pull request #{pr} closed without a merge. How does task {id} continue?"
+                ),
+                options: vec![drop.clone(), resume.to_string()],
+                recommendation: Some(drop),
+            };
+            decision::ask(store, ACTOR, id, &question)?;
         }
         Step::Wait(_) => {}
         Step::FixChecks | Step::FixReview | Step::FixConflict => {
             if session.fed_head.as_deref() == Some(head.as_str()) {
                 if session.asked_head.as_deref() != Some(head.as_str()) {
-                    decision::ask(
-                        store,
-                        ACTOR,
-                        id,
-                        &format!(
-                            "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. How does the builder continue?"
-                        ),
-                        &stuck_options(id),
-                        Some(GUIDE),
-                    )?;
+                    let question = format!(
+                        "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. How does the builder continue?"
+                    );
+                    decision::ask(store, ACTOR, id, &stuck(id, question))?;
                     session::set(store, ACTOR, id, Field::AskedHead, &head)?;
                 }
             } else if *busy < settings.slots {
@@ -320,28 +294,20 @@ fn step(
                     )?;
                     if refused.is_some() {
                         // GitHub does not tell the owner, so the store does.
-                        decision::notify(
-                            store,
-                            ACTOR,
-                            id,
-                            &format!(
+                        let question = decision::Question {
+                            question: format!(
                                 "Pull request #{pr} changes protected paths, and waits for your review that approves commit {head}. GitHub refused to ask you for it, because the fab uses your account. How do you approve it? An answer here only closes this notice, and does not approve."
                             ),
-                            &[OWN_ACCOUNT.to_string(), drop_task(id)],
-                            Some(OWN_ACCOUNT),
-                        )?;
+                            options: vec![OWN_ACCOUNT.to_string(), drop_task(id)],
+                            recommendation: Some(OWN_ACCOUNT.to_string()),
+                        };
+                        decision::notify(store, ACTOR, id, &question)?;
                     }
                 } else {
-                    decision::ask(
-                        store,
-                        ACTOR,
-                        id,
-                        &format!(
-                            "Pull request #{pr} waits for the owner: {why}. How does the builder continue?"
-                        ),
-                        &stuck_options(id),
-                        Some(GUIDE),
-                    )?;
+                    let question = format!(
+                        "Pull request #{pr} waits for the owner: {why}. How does the builder continue?"
+                    );
+                    decision::ask(store, ACTOR, id, &stuck(id, question))?;
                 }
                 session::set(store, ACTOR, id, Field::AskedHead, &head)?;
             }
@@ -377,9 +343,13 @@ fn drop_task(task: i64) -> String {
     format!("Drop the task: run `fab task done {task}`.")
 }
 
-/// The options of a question about a builder that cannot go on alone.
-fn stuck_options(task: i64) -> Vec<String> {
-    vec![GUIDE.to_string(), drop_task(task)]
+/// A question about a builder that cannot go on alone.
+fn stuck(task: i64, question: String) -> decision::Question {
+    decision::Question {
+        question,
+        options: vec![GUIDE.to_string(), drop_task(task)],
+        recommendation: Some(GUIDE.to_string()),
+    }
 }
 
 fn reason(step: &Step) -> &'static str {
@@ -494,40 +464,25 @@ fn finish(
         added.push(task::add(store, &actor, &new.title, &new.body, Some(id))?.id);
     }
     if let Some(d) = &output.decision {
-        decision::ask(
-            store,
-            &actor,
-            id,
-            &d.question,
-            &d.options,
-            d.recommendation.as_deref(),
-        )?;
+        decision::ask(store, &actor, id, d)?;
     } else if !has_pr && added.is_empty() {
-        decision::ask(
-            store,
-            ACTOR,
-            id,
-            &format!(
-                "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nHow does the builder continue?",
-                output.report
-            ),
-            &stuck_options(id),
-            Some(GUIDE),
-        )?;
+        let question = format!(
+            "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nHow does the builder continue?",
+            output.report
+        );
+        decision::ask(store, ACTOR, id, &stuck(id, question))?;
     } else if !has_pr {
         // Only the owner drops a task, so the owner decides whether the new tasks replace it.
         let drop = drop_task(id);
-        decision::ask(
-            store,
-            ACTOR,
-            id,
-            &format!(
+        let question = decision::Question {
+            question: format!(
                 "The builder made no commits, and split task {id} into the tasks {added:?}. Its report:\n\n{}\n\nDo the new tasks replace task {id}?",
                 output.report
             ),
-            &[drop.clone(), GUIDE.to_string()],
-            Some(&drop),
-        )?;
+            options: vec![drop.clone(), GUIDE.to_string()],
+            recommendation: Some(drop),
+        };
+        decision::ask(store, ACTOR, id, &question)?;
     }
     Ok(())
 }
