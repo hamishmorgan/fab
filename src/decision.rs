@@ -39,16 +39,17 @@ pub fn ask(
     insert(store, actor, task, question, options, recommendation, false)
 }
 
-/// Tells the owner something that the owner does outside the store, as a decision whose answer only
-/// closes it.
+/// Asks the owner about something that the owner does outside the store. The answer of a notice
+/// only closes it, and a notice holds no task.
 pub(crate) fn notify(
     store: &mut Store,
     actor: &str,
     task: i64,
-    text: &str,
+    question: &str,
     options: &[String],
+    recommendation: Option<&str>,
 ) -> Result<Decision> {
-    insert(store, actor, task, text, options, None, true)
+    insert(store, actor, task, question, options, recommendation, true)
 }
 
 fn insert(

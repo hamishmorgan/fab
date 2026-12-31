@@ -183,11 +183,15 @@ fn step(
 ) -> Result<()> {
     let id = task.id;
     let decisions = decision::for_task(store, id)?;
-    if decisions.iter().any(|d| d.answer.is_none()) {
+    // A notice tells the owner something, and holds no task.
+    if decisions.iter().any(|d| d.answer.is_none() && !d.notice) {
         return Ok(());
     }
     let mut answers = Vec::new();
-    for d in decisions.iter().filter(|d| d.delivered_at.is_none()) {
+    for d in decisions
+        .iter()
+        .filter(|d| d.answer.is_some() && d.delivered_at.is_none())
+    {
         if d.notice {
             // The answer of a notice goes to no builder.
             decision::deliver(store, ACTOR, d.id)?;
@@ -304,7 +308,7 @@ fn step(
             if session.asked_head.as_deref() != Some(head.as_str()) {
                 if why == gate::NEEDS_APPROVAL {
                     // Only a review by the owner on the forge approves: no answer in the store
-                    // proves who gave it. The task does not wait for a decision.
+                    // proves who gave it. The task waits for no decision.
                     // GitHub refuses the request while the fab uses the account of the owner. The
                     // change then waits all the same.
                     let refused = forge.request_review(pr).err().map(|e| format!("{e:#}"));
@@ -321,12 +325,10 @@ fn step(
                             ACTOR,
                             id,
                             &format!(
-                                "Pull request #{pr} changes protected paths, and waits for a review that approves commit {head}. GitHub refused to ask you for the review. An answer here does not approve: it only closes this notice."
+                                "Pull request #{pr} changes protected paths, and waits for your review that approves commit {head}. GitHub refused to ask you for it, because the fab uses your account. How do you approve it? An answer here only closes this notice, and does not approve."
                             ),
-                            &[
-                                "Approve the pull request on GitHub, from an account that is not its author.".to_string(),
-                                drop_task(id),
-                            ],
+                            &[OWN_ACCOUNT.to_string(), drop_task(id)],
+                            Some(OWN_ACCOUNT),
                         )?;
                     }
                 } else {
@@ -363,6 +365,10 @@ add commits to your branch on the forge, for example to update it from the defau
 what this asks, commit, run checks/all.sh, and stop. If your attempts do not narrow the problem, do \
 not try more of the same: write a decision to $FAB_OUT/decision.json, and stop. Your final message \
 is your report.";
+
+/// The way to approve a protected change while the fab uses the account of the owner.
+const OWN_ACCOUNT: &str = "Give the fab a GitHub account of its own, so that the account FAB_OWNER can review \
+the pull request, and approve it on GitHub.";
 
 /// The option, and the recommendation, to guide a builder that cannot go on alone.
 const GUIDE: &str = "Write guidance: the builder resumes with the answer.";

@@ -715,3 +715,16 @@ fn a_start_that_fails_each_time_goes_to_the_owner_once() {
     assert_eq!(open.len(), 1);
     assert!(open[0].question.contains("the sandbox is broken"));
 }
+
+#[test]
+fn a_notice_does_not_hold_the_merge() {
+    let mut fab = Fab::new();
+    fab.forge.refuse_reviews.set(true);
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    assert_eq!(fab.open_decisions().len(), 1);
+    fab.forge.prs.borrow_mut().get_mut(&101).unwrap().approved = Some("h1".into());
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+    assert_eq!(fab.starts(), 1);
+}

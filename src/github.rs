@@ -238,8 +238,7 @@ impl Forge for GitHub {
     }
 
     fn request_review(&self, number: i64) -> Result<()> {
-        // GitHub refuses when the owner is the author: an account cannot review its own pull
-        // request. The fab then needs its own account.
+        // GitHub refuses when the owner is the author.
         self.gh(&[
             "api",
             "-X",
