@@ -220,14 +220,16 @@ echo $? > "$RUN/exit"
     fn state(&self, run: &Run) -> Result<RunState> {
         let dir = self.layout.run(run.task, run.id);
         let out = self.layout.out(run.task, run.id);
+        // The run makes the file of its exit status before it writes the status, so a file that
+        // does not parse is not written yet.
         let exit = || {
             std::fs::read_to_string(dir.join("exit"))
                 .ok()
-                .map(|exit| exit.trim().parse().ok())
+                .and_then(|exit| exit.trim().parse().ok())
         };
         let ended = |exit| Ok(RunState::Ended(exit, output(&dir, &out, &self.token, exit)));
         if let Some(exit) = exit() {
-            return ended(exit);
+            return ended(Some(exit));
         }
         let pid = std::fs::read_to_string(dir.join("pid")).unwrap_or_default();
         let Ok(pid) = pid.trim().parse::<u32>() else {
@@ -246,7 +248,7 @@ echo $? > "$RUN/exit"
         }
         // The run can write its exit status and end between the two reads. If it did not, the
         // host lost the run.
-        ended(exit().flatten())
+        ended(exit())
     }
 }
 
@@ -370,6 +372,18 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
 mod tests {
     use super::*;
 
+    /// A run of task 7.
+    pub(super) fn run(id: i64) -> Run {
+        Run {
+            id,
+            task: 7,
+            reason: "start".into(),
+            started_at: String::new(),
+            ended_at: None,
+            exit: None,
+        }
+    }
+
     #[test]
     fn the_output_of_a_run_has_the_last_result_and_the_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -421,6 +435,45 @@ mod tests {
         assert_eq!(output.report, "The token is [the token of the agent].");
         assert_eq!(output.tasks[0].title, "[the token of the agent]");
         assert!(!output.tasks[0].body.contains("TOKEN-VALUE"));
+    }
+
+    /// The run makes its exit file, and then writes the status into it. Between the two, the file
+    /// is empty, and the run is still running.
+    #[test]
+    fn a_run_with_an_empty_exit_file_is_running() {
+        let root = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox {
+            layout: Layout {
+                home: root.path().to_path_buf(),
+            },
+            agent: PathBuf::new(),
+            token: String::new(),
+            model: String::new(),
+            timeout: String::new(),
+            author: Author {
+                name: String::new(),
+                email: String::new(),
+            },
+        };
+        let run = run(1);
+        let dir = sandbox.layout.run(7, 1);
+        let out = sandbox.layout.out(7, 1);
+        std::fs::create_dir_all(&out).unwrap();
+        // A process with the output directory in its arguments, as the run has. As the run, it
+        // writes its own process id. Its arguments can read as those of the test until it does.
+        let mut process = Command::new("sh")
+            .args(["-c", r#"echo $$ > "$0/../pid"; sleep 10; true"#])
+            .arg(&out)
+            .spawn()
+            .unwrap();
+        while std::fs::read_to_string(dir.join("pid")).map_or(true, |pid| !pid.ends_with('\n')) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        std::fs::write(dir.join("exit"), "").unwrap();
+        let state = sandbox.state(&run).unwrap();
+        process.kill().unwrap();
+        process.wait().unwrap();
+        assert!(matches!(state, RunState::Running), "{state:?}");
     }
 
     #[test]
@@ -476,6 +529,7 @@ mod tests {
 /// can lack, so it runs only on request: `cargo test -- --ignored`.
 #[cfg(test)]
 mod sandbox_tests {
+    use super::tests::run;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -547,21 +601,16 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
         (root, sandbox, seed)
     }
 
-    fn run(id: i64) -> Run {
-        Run {
-            id,
-            task: 7,
-            reason: "start".into(),
-            started_at: String::new(),
-            ended_at: None,
-            exit: None,
-        }
-    }
-
-    /// Waits for a run to end, and gives its exit status and output.
+    /// Waits for a run to end, and gives its exit status and output. It prints the exit status
+    /// and the errors of the agent, which the test shows if it fails.
     fn wait(sandbox: &Sandbox, run: &Run) -> (Option<i64>, Output) {
         for _ in 0..100 {
             if let RunState::Ended(exit, output) = sandbox.state(run).unwrap() {
+                let errors =
+                    std::fs::read_to_string(sandbox.layout.run(run.task, run.id).join("agent.err"));
+                eprintln!(
+                    "The run ended with the exit status {exit:?}, and the errors {errors:?}."
+                );
                 return (exit, output);
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
