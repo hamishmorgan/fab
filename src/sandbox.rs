@@ -313,10 +313,18 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
     let redact = |text: String| redact(&text, token);
     let read = |path: PathBuf| std::fs::read_to_string(path).map(redact);
     if let Ok(transcript) = read(dir.join("transcript.jsonl")) {
-        let result = transcript
+        let lines: Vec<serde_json::Value> = transcript
             .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .rfind(|v| v["type"] == "result");
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        // A limit that stopped the agent has a status other than `allowed`.
+        output.resets_at = lines
+            .iter()
+            .map(|v| &v["rate_limit_info"])
+            .rfind(|info| info["status"].as_str().is_some_and(|s| s != "allowed"))
+            .and_then(|info| info["resetsAt"].as_f64())
+            .map(|t| t as u64);
+        let result = lines.iter().rfind(|v| v["type"] == "result");
         if let Some(result) = result {
             output.report = result["result"].as_str().unwrap_or_default().to_string();
             output.usage = serde_json::json!({
@@ -409,6 +417,27 @@ mod tests {
             output.usage,
             serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9})
         );
+    }
+
+    #[test]
+    fn the_output_of_a_run_at_the_usage_limit_has_the_reset_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let event = |status: &str, resets: u64| {
+            format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":{resets},"rateLimitType":"five_hour"}}}}"#
+            )
+        };
+        let transcript = [
+            event("rejected", 1),
+            event("rejected", 1798718400),
+            event("allowed", 2),
+            r#"{"type":"result","result":"You've hit your 5-hour limit · resets 8:50pm (Europe/London)"}"#.to_string(),
+        ];
+        std::fs::write(dir.path().join("transcript.jsonl"), transcript.join("\n")).unwrap();
+        let output = output(dir.path(), &out, "TOKEN-VALUE", Some(1));
+        assert_eq!(output.resets_at, Some(1798718400));
     }
 
     #[test]
