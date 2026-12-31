@@ -103,6 +103,17 @@ fn the_overview_has_the_open_decisions_the_runs_the_task_tree_and_the_events() {
 }
 
 #[test]
+fn the_overview_has_only_the_newest_events() {
+    let mut f = fixture();
+    for i in 0..=overview::EVENTS {
+        f.task(&format!("Task {i}"), "", None);
+    }
+    let page = f.page("/");
+    at(&page, &format!("<tr><td>{}</td>", overview::EVENTS + 1));
+    assert!(!page.contains("<tr><td>1</td>"), "{page}");
+}
+
+#[test]
 fn the_page_of_a_task_has_its_body_family_decisions_session_pull_request_and_runs() {
     let mut f = fixture();
     let parent = f.task("Parent task", "", None);
