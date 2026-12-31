@@ -132,3 +132,31 @@ fn a_task_that_does_not_exist_is_not_found() {
     assert_eq!(f.ui.get("/tasks/9").status, 404);
     assert_eq!(f.ui.get("/tasks/x").status, 404);
 }
+
+#[test]
+fn the_events_page_has_all_events_newest_first_and_a_filter_by_subject() {
+    let mut f = fixture();
+    let one = f.task("One", "", None);
+    let two = f.task("Two", "", None);
+    task::done(&mut f.store, "tester", one).unwrap();
+    let page = f.page("/events");
+    let done = at(&page, "task.done");
+    let added = at(&page, "task.added");
+    assert!(done < added, "{page}");
+    at(&page, "<form method=\"get\" action=\"/events\">");
+    // A form gives the subject in percent-encoding.
+    let page = f.page(&format!("/events?subject=task%2F{two}"));
+    at(&page, &format!("value=\"task/{two}\""));
+    assert!(!page.contains("task.done"), "{page}");
+    at(&page, "task.added");
+}
+
+#[test]
+fn a_query_is_decoded() {
+    assert_eq!(
+        param("a=1&subject=task%2F4+x%", "subject").unwrap(),
+        "task/4 x%"
+    );
+    assert_eq!(decode("%+1%zz%41"), "% 1%zzA");
+    assert_eq!(param("a=1", "subject"), None);
+}

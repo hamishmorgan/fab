@@ -5,6 +5,7 @@
 //! Each request opens the store read-only, and closes it at the end, so the UI holds no lock and
 //! no old view of the store between requests.
 
+mod events;
 mod html;
 mod overview;
 mod parts;
@@ -50,12 +51,15 @@ impl Ui {
 
     /// The answer for a path, or none if the UI has no page at the path.
     fn route(&self, store: &Store, path: &str, query: &str) -> Result<Option<Response>> {
-        let _ = query;
         if path == "/" {
             return Ok(Some(ok(overview::page(self, store)?)));
         }
         if let Some(id) = id(path, "/tasks/") {
             return Ok(task::page(self, store, id)?.map(ok));
+        }
+        if path == "/events" {
+            let subject = param(query, "subject").filter(|s| !s.is_empty());
+            return Ok(Some(ok(events::page(self, store, subject)?)));
         }
         Ok(None)
     }
@@ -74,6 +78,40 @@ impl Ui {
 /// The id in a path `<prefix><id>`.
 fn id(path: &str, prefix: &str) -> Option<i64> {
     path.strip_prefix(prefix)?.parse().ok()
+}
+
+/// The value of the parameter `name` in a query, decoded.
+fn param(query: &str, name: &str) -> Option<String> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| decode(value))
+}
+
+/// Decodes the percent-encoding of a form, where `+` is a space.
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+            (b'+', _) => out.push(b' '),
+            (byte, _) => out.push(byte),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn ok(body: String) -> Response {
