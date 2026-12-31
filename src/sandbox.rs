@@ -346,6 +346,18 @@ fn output(dir: &Path, out: &Path, token: &str) -> Output {
 mod tests {
     use super::*;
 
+    /// A run of task 7.
+    pub(super) fn run(id: i64) -> Run {
+        Run {
+            id,
+            task: 7,
+            reason: "start".into(),
+            started_at: String::new(),
+            ended_at: None,
+            exit: None,
+        }
+    }
+
     #[test]
     fn the_output_of_a_run_has_the_last_result_and_the_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -417,14 +429,7 @@ mod tests {
                 email: String::new(),
             },
         };
-        let run = Run {
-            id: 1,
-            task: 7,
-            reason: "start".into(),
-            started_at: String::new(),
-            ended_at: None,
-            exit: None,
-        };
+        let run = run(1);
         let dir = sandbox.layout.run(7, 1);
         let out = sandbox.layout.out(7, 1);
         std::fs::create_dir_all(&out).unwrap();
@@ -454,6 +459,7 @@ mod tests {
 /// can lack, so it runs only on request: `cargo test -- --ignored`.
 #[cfg(test)]
 mod sandbox_tests {
+    use super::tests::run;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -525,21 +531,16 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
         (root, sandbox, seed)
     }
 
-    fn run(id: i64) -> Run {
-        Run {
-            id,
-            task: 7,
-            reason: "start".into(),
-            started_at: String::new(),
-            ended_at: None,
-            exit: None,
-        }
-    }
-
-    /// Waits for a run to end, and gives its exit status and output.
+    /// Waits for a run to end, and gives its exit status and output. It prints the exit status
+    /// and the errors of the agent, which the test shows if it fails.
     fn wait(sandbox: &Sandbox, run: &Run) -> (Option<i64>, Output) {
         for _ in 0..100 {
             if let RunState::Ended(exit, output) = sandbox.state(run).unwrap() {
+                let errors =
+                    std::fs::read_to_string(sandbox.layout.run(run.task, run.id).join("agent.err"));
+                eprintln!(
+                    "The run ended with the exit status {exit:?}, and the errors {errors:?}."
+                );
                 return (exit, output);
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
