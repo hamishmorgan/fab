@@ -254,8 +254,9 @@ fn the_first_prompt_says_what_the_sandbox_hides() {
     fab.add("One");
     fab.tick();
     let prompt = fab.last_prompt();
-    assert!(prompt.contains("The sandbox hides the home of the user"));
+    assert!(prompt.contains("The sandbox shows the host read-only"));
     assert!(prompt.contains("a builder in the same sandbox can do"));
+    assert!(prompt.contains("Do not read the store, the other tasks, or their runs"));
     assert!(prompt.contains("Never read the transcripts of agent sessions"));
 }
 
