@@ -8,14 +8,20 @@
 use super::Ui;
 use anyhow::{Context, Result, anyhow, ensure};
 use std::net::SocketAddr;
+use std::time::Duration;
 use tiny_http::{Header, Method, Response, Server};
 
-/// Serves the UI on `addr`, which must be a loopback address, without end. Calls `ready` with the
-/// address that the server listens on, before the first request.
+/// The longest time between two calls of `between`.
+const CHECK: Duration = Duration::from_secs(1);
+
+/// Serves the UI on `addr`, which must be a loopback address, without end. Calls `ready` with
+/// the address that the server listens on, before the first request. Calls `between` after each
+/// request, and at least each [`CHECK`].
 pub fn serve(
     ui: &Ui,
     addr: SocketAddr,
     ready: impl FnOnce(SocketAddr) -> Result<()>,
+    mut between: impl FnMut(),
 ) -> Result<()> {
     ensure!(
         addr.ip().is_loopback(),
@@ -28,7 +34,14 @@ pub fn serve(
         .to_ip()
         .context("the server has no IP address")?;
     ready(addr)?;
-    for request in server.incoming_requests() {
+    loop {
+        between();
+        let Some(request) = server
+            .recv_timeout(CHECK)
+            .context("cannot receive a request")?
+        else {
+            continue;
+        };
         let host = request
             .headers()
             .iter()
@@ -52,7 +65,6 @@ pub fn serve(
         // A client that went away does not stop the server.
         let _ = request.respond(response);
     }
-    Ok(())
 }
 
 /// The host of a Host header is a loopback name, with any port. A web page of another site that
