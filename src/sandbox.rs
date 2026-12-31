@@ -4,8 +4,8 @@
 //! The sandbox makes the host read-only. `/tmp`, `/home`, `/root`, `/run/user`, and the home of the
 //! user of the tick, where keys, tokens, and agent sockets are, are empty and private. Of the host,
 //! only the clone of the task, the home of the agent, and the output directory of the run are
-//! writable. The mirror is read-only, so that the builder can fetch the newest default branch. The
-//! builder gets no GitHub credentials. The network is open.
+//! writable. The mirror is read-only, so that the run can fetch the branch of the task and the newest
+//! default branch. The builder gets no GitHub credentials. The network is open.
 //!
 //! A read-only socket still connects, so the sandbox also hides the sockets of Docker, Podman,
 //! and containerd. The host must not give the user of the tick access to other
@@ -35,12 +35,23 @@ pub struct Sandbox {
     pub timeout: String,
 }
 
-/// The script that runs in the sandbox: the agent, and then a bundle of the new commits, which the
-/// tick reads as data. Its arguments: the time limit, the agent, the model, the session flag, the
-/// session id, the prompt file, and the output directory.
+/// The script that runs in the sandbox: a merge of the branch of the task from the mirror, the
+/// agent, and then a bundle of the new commits, which the tick reads as data. Code can add commits
+/// to the branch on the forge, for example to update it from the default branch. If the merge
+/// fails, the prompt says so. Its arguments: the time limit, the agent, the model, the session
+/// flag, the session id, the prompt file, and the output directory.
 const INNER: &str = r#"
+branch=$(git branch --show-current)
+note=""
+if ! git fetch -q origin; then
+  note="Code could not run \`git fetch origin\`. Fetch, and merge \`origin/$branch\` if it exists."
+elif git rev-parse -q --verify "refs/remotes/origin/$branch" > /dev/null \
+  && ! git merge -q --no-edit "origin/$branch" > /dev/null 2>&1; then
+  git merge --abort 2> /dev/null
+  note="Code could not merge \`origin/$branch\` into your branch. Merge it, and resolve the conflicts."
+fi
 timeout "$1" "$2" -p --output-format stream-json --verbose --permission-mode bypassPermissions \
-  --strict-mcp-config --model "$3" "$4" "$5" < "$6"
+  --strict-mcp-config --model "$3" "$4" "$5" < <(if [[ -n "$note" ]]; then printf '%s\n\n' "$note"; fi; cat "$6")
 status=$?
 git -c core.hooksPath=/dev/null -c core.fsmonitor=false bundle create -q "$7/change.bundle" HEAD \
   --not origin/main 2> /dev/null || rm -f "$7/change.bundle"
@@ -395,6 +406,7 @@ mod sandbox_tests {
         let status = Command::new("git")
             .arg("-C")
             .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args)
             .status()
             .unwrap();
@@ -413,9 +425,15 @@ echo '[{"title": "Next"}]' > "$FAB_OUT/tasks.json"
 echo "{\"type\":\"result\",\"result\":\"Committed with $*.\"}"
 "#;
 
-    #[test]
-    #[ignore]
-    fn a_run_in_the_sandbox_gives_a_bundle_and_a_report() {
+    /// A fake agent that reports the files of the checkout, and the first line of its prompt.
+    const LOOK: &str = r#"#!/usr/bin/env bash
+prompt=$(head -n 1)
+echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
+"#;
+
+    /// A fab home with a mirror of a repository with one commit on main, and a sandbox with the
+    /// fake agent `agent`. Gives the temporary directory, the sandbox, and the seed repository.
+    fn setup(agent: &str) -> (tempfile::TempDir, Sandbox, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let layout = Layout {
             home: root.path().join("fab"),
@@ -425,19 +443,7 @@ echo "{\"type\":\"result\",\"result\":\"Committed with $*.\"}"
         git(&seed, &["init", "-q", "-b", "main"]);
         std::fs::write(seed.join("README.md"), "seed\n").unwrap();
         git(&seed, &["add", "."]);
-        git(
-            &seed,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-q",
-                "-m",
-                "seed",
-            ],
-        );
+        git(&seed, &["commit", "-q", "-m", "seed"]);
         let status = Command::new("git")
             .args(["clone", "-q", "--bare"])
             .arg(&seed)
@@ -445,38 +451,50 @@ echo "{\"type\":\"result\",\"result\":\"Committed with $*.\"}"
             .status()
             .unwrap();
         assert!(status.success());
-        let agent = root.path().join("agent/bin/claude");
-        std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
+        let path = root.path().join("agent/bin/claude");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let user_home = std::env::var("HOME").unwrap();
-        std::fs::write(&agent, AGENT.replace("HOME_OF_USER", &user_home)).unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&path, agent.replace("HOME_OF_USER", &user_home)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sandbox = Sandbox {
-            layout: layout.clone(),
-            agent: agent.canonicalize().unwrap(),
+            layout,
+            agent: path.canonicalize().unwrap(),
             token: "not a token".into(),
             model: "a-model".into(),
             timeout: "1m".into(),
         };
-        let run = Run {
-            id: 1,
+        (root, sandbox, seed)
+    }
+
+    fn run(id: i64) -> Run {
+        Run {
+            id,
             task: 7,
             reason: "start".into(),
             started_at: String::new(),
             ended_at: None,
             exit: None,
-        };
-        sandbox.start(&run, "an-id", false, "Do it.").unwrap();
-        let mut state = sandbox.state(&run).unwrap();
+        }
+    }
+
+    /// Waits for a run to end, and gives its exit status and output.
+    fn wait(sandbox: &Sandbox, run: &Run) -> (Option<i64>, Output) {
         for _ in 0..100 {
-            if !matches!(state, RunState::Running) {
-                break;
+            if let RunState::Ended(exit, output) = sandbox.state(run).unwrap() {
+                return (exit, output);
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
-            state = sandbox.state(&run).unwrap();
         }
-        let RunState::Ended(exit, output) = state else {
-            panic!("the run did not end")
-        };
+        panic!("the run did not end")
+    }
+
+    #[test]
+    #[ignore]
+    fn a_run_in_the_sandbox_gives_a_bundle_and_a_report() {
+        let (_root, sandbox, _seed) = setup(AGENT);
+        let run = run(1);
+        sandbox.start(&run, "an-id", false, "Do it.").unwrap();
+        let (exit, output) = wait(&sandbox, &run);
         assert_eq!(
             output.report,
             "Committed with -p --output-format stream-json --verbose --permission-mode \
@@ -484,6 +502,62 @@ echo "{\"type\":\"result\",\"result\":\"Committed with $*.\"}"
         );
         assert_eq!(exit, Some(0));
         assert_eq!(output.tasks.len(), 1);
-        assert!(layout.out(7, 1).join("change.bundle").exists());
+        assert!(sandbox.layout.out(7, 1).join("change.bundle").exists());
+    }
+
+    #[test]
+    #[ignore]
+    fn a_run_starts_with_the_commits_that_code_added_to_the_branch() {
+        let (_root, sandbox, seed) = setup(LOOK);
+        let first = run(1);
+        sandbox.start(&first, "an-id", false, "First.").unwrap();
+        wait(&sandbox, &first);
+        // Code adds a commit to the branch of the task on the forge, and the mirror gets it.
+        git(&seed, &["checkout", "-q", "-b", "task/7"]);
+        std::fs::write(seed.join("update.txt"), "update\n").unwrap();
+        git(&seed, &["add", "."]);
+        git(&seed, &["commit", "-q", "-m", "update"]);
+        git(
+            &sandbox.layout.mirror(),
+            &["fetch", "-q", seed.to_str().unwrap(), "task/7:task/7"],
+        );
+        let second = run(2);
+        sandbox.start(&second, "an-id", true, "Second.").unwrap();
+        let (_, output) = wait(&sandbox, &second);
+        assert_eq!(output.report, "README.md update.txt | Second.");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_merge_that_fails_goes_into_the_prompt() {
+        let (_root, sandbox, seed) = setup(LOOK);
+        let first = run(1);
+        sandbox.start(&first, "an-id", false, "First.").unwrap();
+        wait(&sandbox, &first);
+        // The clone and the branch on the forge change the same file in different ways.
+        let clone = sandbox.layout.checkout(7);
+        std::fs::write(clone.join("README.md"), "clone\n").unwrap();
+        git(&clone, &["commit", "-q", "-am", "clone"]);
+        git(&seed, &["checkout", "-q", "-b", "task/7"]);
+        std::fs::write(seed.join("README.md"), "forge\n").unwrap();
+        git(&seed, &["commit", "-q", "-am", "forge"]);
+        git(
+            &sandbox.layout.mirror(),
+            &["fetch", "-q", seed.to_str().unwrap(), "task/7:task/7"],
+        );
+        let second = run(2);
+        sandbox.start(&second, "an-id", true, "Second.").unwrap();
+        let (_, output) = wait(&sandbox, &second);
+        assert!(
+            output
+                .report
+                .starts_with("README.md | Code could not merge `origin/task/7`"),
+            "{}",
+            output.report
+        );
+        assert_eq!(
+            std::fs::read_to_string(clone.join("README.md")).unwrap(),
+            "clone\n"
+        );
     }
 }

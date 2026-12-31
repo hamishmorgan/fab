@@ -324,11 +324,9 @@ fn step(
 }
 
 /// The end of the prompt of each resume.
-const RESUME: &str = "First run `git fetch origin`, and merge `origin/$(git branch --show-current)`: code can \
-add commits to your branch on the forge, for example to update it from the default branch. Then fix \
-what this asks, commit, run checks/all.sh, and stop. If your attempts do not narrow the problem, do \
-not try more of the same: write a decision to $FAB_OUT/decision.json, and stop. Your final message \
-is your report.";
+const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. If your attempts do not \
+narrow the problem, do not try more of the same: write a decision to $FAB_OUT/decision.json, and \
+stop. Your final message is your report.";
 
 /// The way to approve a protected change while the fab uses the account of the owner.
 const OWN_ACCOUNT: &str = "Give the fab a GitHub account of its own, so that the account FAB_OWNER can review \
