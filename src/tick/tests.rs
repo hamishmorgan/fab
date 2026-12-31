@@ -255,6 +255,7 @@ fn the_first_prompt_says_what_the_sandbox_hides() {
     fab.tick();
     let prompt = fab.last_prompt();
     assert!(prompt.contains("The sandbox shows the host read-only"));
+    assert!(prompt.contains("Only this checkout, your home directory, and $FAB_OUT are writable."));
     assert!(prompt.contains("a builder in the same sandbox can do"));
     assert!(prompt.contains("Do not read the store, the other tasks, or their runs"));
     assert!(prompt.contains("Never read the transcripts of agent sessions"));
