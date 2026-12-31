@@ -4,8 +4,8 @@
 //! store, not labels, so the gate reads no labels.
 //!
 //! One merge at a time, and the step [`Step::Update`], make a merge queue: each change merges only
-//! after the checks and the review pass on top of the newest default branch. GitHub has a merge
-//! queue, but it offers it only for a repository that an organization owns.
+//! after the checks and the review pass on top of the newest default branch. The README says why
+//! the fab does not use the merge queue of GitHub.
 
 use crate::trust::Level;
 

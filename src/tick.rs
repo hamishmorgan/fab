@@ -149,7 +149,7 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
     record(store, task, "tick.failed", json!({"error": error}))?;
     let open = decision::for_task(store, task)?
         .iter()
-        .any(|d| d.answer.is_none());
+        .any(|d| d.answer.is_none() && !d.notice);
     if again && !open {
         // A task with an open run gets no answer, so end the run. Its commits are in the bundle
         // of the next run too.

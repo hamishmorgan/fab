@@ -20,12 +20,17 @@ struct FakeForge {
     updated: RefCell<Vec<i64>>,
     merged: RefCell<Vec<(i64, String)>>,
     review_requests: RefCell<Vec<i64>>,
+    /// Each read of a pull request fails.
+    break_pull_request: std::cell::Cell<bool>,
     /// GitHub refuses each review request, as for a pull request of the owner.
     refuse_reviews: std::cell::Cell<bool>,
 }
 
 impl Forge for FakeForge {
     fn pull_request(&self, number: i64) -> Result<gate::PullRequest> {
+        if self.break_pull_request.get() {
+            anyhow::bail!("the forge cannot read the pull request");
+        }
         // A pull request that the test did not set waits for its checks.
         Ok(self.prs.borrow().get(&number).cloned().unwrap_or_else(|| {
             let mut pr = clean("new");
@@ -727,4 +732,29 @@ fn a_notice_does_not_hold_the_merge() {
     fab.tick();
     assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
     assert_eq!(fab.starts(), 1);
+}
+
+#[test]
+fn an_open_notice_does_not_stop_a_question_about_an_error() {
+    let mut fab = Fab::new();
+    fab.forge.refuse_reviews.set(true);
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    assert_eq!(fab.open_decisions().len(), 1, "the notice");
+    fab.forge.break_pull_request.set(true);
+    for _ in 0..3 {
+        fab.tick();
+    }
+    assert_eq!(fab.failures(), 2);
+    let questions: Vec<_> = fab
+        .open_decisions()
+        .into_iter()
+        .filter(|d| !d.notice)
+        .collect();
+    assert_eq!(questions.len(), 1);
+    assert!(
+        questions[0]
+            .question
+            .contains("cannot read the pull request")
+    );
 }
