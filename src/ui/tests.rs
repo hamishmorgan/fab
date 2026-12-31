@@ -40,7 +40,7 @@ impl Fixture {
     }
 
     fn task(&mut self, title: &str, body: &str, parent: Option<i64>) -> i64 {
-        task::add(&mut self.store, "tester", title, body, parent)
+        task::add(&mut self.store, "tester", title, body, parent, &[])
             .unwrap()
             .id
     }

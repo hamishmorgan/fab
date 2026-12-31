@@ -150,7 +150,7 @@ impl Fab {
     }
 
     fn add(&mut self, title: &str) -> i64 {
-        task::add(&mut self.store, "owner", title, "The body.", None)
+        task::add(&mut self.store, "owner", title, "The body.", None, &[])
             .unwrap()
             .id
     }
@@ -365,9 +365,17 @@ fn a_builder_does_not_add_an_open_subtask_again() {
     let mut fab = Fab::new();
     let task = fab.add("One");
     fab.tick();
-    let earlier = task::add(&mut fab.store, "builder/task-1", "Two", "", Some(task)).unwrap();
+    let earlier = task::add(&mut fab.store, "builder/task-1", "Two", "", Some(task), &[]).unwrap();
     task::done(&mut fab.store, "owner", earlier.id).unwrap();
-    task::add(&mut fab.store, "builder/task-1", "Three", "", Some(task)).unwrap();
+    task::add(
+        &mut fab.store,
+        "builder/task-1",
+        "Three",
+        "",
+        Some(task),
+        &[],
+    )
+    .unwrap();
     let output: Output = serde_json::from_str(
         r#"{"tasks": [{"title": "Two"}, {"title": "Three"}, {"title": "Four"}, {"title": "Four"}]}"#,
     )

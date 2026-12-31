@@ -552,7 +552,7 @@ fn finish(
         if open.contains(&new.title) {
             continue;
         }
-        added.push(task::add(store, &actor, &new.title, &new.body, Some(id))?.id);
+        added.push(task::add(store, &actor, &new.title, &new.body, Some(id), &[])?.id);
         open.push(new.title.clone());
     }
     if let Some(d) = &output.decision {
