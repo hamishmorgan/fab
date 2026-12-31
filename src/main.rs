@@ -174,8 +174,11 @@ fn run(cli: Cli) -> Result<()> {
             model,
             timeout,
         } => {
-            let all = event::Filter::default();
-            let before = event::list(&store, &all)?.last().map(|e| e.id);
+            let newest = event::Filter {
+                limit: Some(1),
+                ..Default::default()
+            };
+            let before = event::list(&store, &newest)?.last().map(|e| e.id);
             let home = layout::default_home().context("set FAB_HOME or HOME")?;
             let layout = Layout { home };
             let owner =
