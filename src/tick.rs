@@ -480,7 +480,7 @@ the pull request, and approve it on GitHub.";
 const GUIDE: &str = "Write guidance: the builder resumes with the answer.";
 
 fn drop_task(task: i64) -> String {
-    format!("Drop the task: run `fab task done {task}`.")
+    format!("Drop the task: run `fab task drop {task} --reason <why>`.")
 }
 
 /// A question about a builder that cannot go on alone.

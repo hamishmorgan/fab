@@ -4,7 +4,7 @@ use crate::{Store, decision, decision::Decision, event, wait};
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// One job for an agent.
 #[derive(Debug, Serialize)]
@@ -15,7 +15,7 @@ pub struct Task {
     pub title: String,
     /// The goal of the task, and what the agent needs to know.
     pub body: String,
-    /// `open` or `done`.
+    /// `open`, `done` (its work happened), or `dropped` (nobody needs its work).
     pub state: String,
     pub created_at: String,
     /// The routine that added the task.
@@ -38,6 +38,7 @@ pub struct Details {
 pub enum States {
     Open,
     Done,
+    Dropped,
     All,
 }
 
@@ -93,21 +94,81 @@ pub(crate) fn insert(
     Ok(task)
 }
 
-/// Marks an open task as done.
+/// Marks an open task as done: its work happened.
 pub fn done(store: &mut Store, actor: &str, id: i64) -> Result<Task> {
+    close(store, actor, id, "done", &json!({}))
+}
+
+/// Marks an open task as dropped: nobody needs its work. The event keeps the reason.
+pub fn drop(store: &mut Store, actor: &str, id: i64, reason: &str) -> Result<Task> {
+    if reason.trim().is_empty() {
+        bail!("a drop needs a reason");
+    }
+    close(store, actor, id, "dropped", &json!({"reason": reason}))
+}
+
+/// Gives an open task a new title, a new body, or both. The event keeps the old and the new text.
+pub fn edit(
+    store: &mut Store,
+    actor: &str,
+    id: i64,
+    title: Option<&str>,
+    body: Option<&str>,
+) -> Result<Task> {
+    if title.is_none() && body.is_none() {
+        bail!("an edit needs a new title or a new body");
+    }
     store.change(|tx| {
-        if get_in(tx, id)?.state != "open" {
-            bail!("task {id} is not open");
+        let old = open_in(tx, id)?;
+        let mut data = json!({});
+        if let Some(title) = title {
+            tx.execute(
+                "UPDATE tasks SET title = ?1 WHERE id = ?2",
+                params![title, id],
+            )?;
+            data["title"] = json!({"old": old.title, "new": title});
         }
-        done_in(tx, actor, id)?;
+        if let Some(body) = body {
+            tx.execute(
+                "UPDATE tasks SET body = ?1 WHERE id = ?2",
+                params![body, id],
+            )?;
+            data["body"] = json!({"old": old.body, "new": body});
+        }
+        event::record(tx, actor, "task.edited", &subject(id), &data)?;
+        get_in(tx, id)
+    })
+}
+
+/// Moves an open task to `state`, and records the event `task.<state>` with `data`.
+fn close(store: &mut Store, actor: &str, id: i64, state: &str, data: &Value) -> Result<Task> {
+    store.change(|tx| {
+        open_in(tx, id)?;
+        close_in(tx, actor, id, state, data)?;
         get_in(tx, id)
     })
 }
 
 /// Marks a task as done in a transaction.
 pub(crate) fn done_in(tx: &Transaction, actor: &str, id: i64) -> Result<()> {
-    tx.execute("UPDATE tasks SET state = 'done' WHERE id = ?1", [id])?;
-    event::record(tx, actor, "task.done", &subject(id), &json!({}))
+    close_in(tx, actor, id, "done", &json!({}))
+}
+
+fn close_in(tx: &Transaction, actor: &str, id: i64, state: &str, data: &Value) -> Result<()> {
+    tx.execute(
+        "UPDATE tasks SET state = ?1 WHERE id = ?2",
+        params![state, id],
+    )?;
+    event::record(tx, actor, &format!("task.{state}"), &subject(id), data)
+}
+
+/// The task `id`, which must be open.
+fn open_in(tx: &Transaction, id: i64) -> Result<Task> {
+    let task = get_in(tx, id)?;
+    if task.state != "open" {
+        bail!("task {id} is not open");
+    }
+    Ok(task)
 }
 
 /// The tasks in `states`, oldest first.
@@ -174,6 +235,7 @@ fn state(states: States) -> Option<&'static str> {
     match states {
         States::Open => Some("open"),
         States::Done => Some("done"),
+        States::Dropped => Some("dropped"),
         States::All => None,
     }
 }

@@ -11,10 +11,11 @@ use anyhow::Result;
 pub(super) const PAGE: u32 = 50;
 
 /// The states of the filter, with the value of the parameter `state` for each.
-const FILTERS: [(&str, States); 3] = [
+const FILTERS: [(&str, States); 4] = [
     ("all", States::All),
     ("open", States::Open),
     ("done", States::Done),
+    ("dropped", States::Dropped),
 ];
 
 /// The page of the tasks in the state `state` (by default all), with an id smaller than

@@ -25,7 +25,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Add, list, show, order, and finish tasks.
+    /// Add, list, show, order, edit, finish, and drop tasks.
     #[command(subcommand)]
     Task(TaskCommand),
     /// Ask, list, and answer decisions.
@@ -110,7 +110,7 @@ enum TaskCommand {
     },
     /// Show a task and its decisions.
     Show { id: i64 },
-    /// Mark an open task as done.
+    /// Mark an open task as done: its work happened.
     Done { id: i64 },
     /// Make an open task wait for other tasks.
     Wait {
@@ -125,6 +125,21 @@ enum TaskCommand {
         /// The tasks to wait for no longer, separated by commas.
         #[arg(long, value_delimiter = ',', required = true)]
         after: Vec<i64>,
+    },
+    /// Mark an open task as dropped: nobody needs its work. The tick does not start it.
+    Drop {
+        id: i64,
+        /// Why nobody needs the work, for example that another task does it.
+        #[arg(long)]
+        reason: String,
+    },
+    /// Give an open task a new title, a new body, or both. Its event keeps the old text.
+    Edit {
+        id: i64,
+        #[arg(long, required_unless_present = "body")]
+        title: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
     },
 }
 
@@ -272,6 +287,16 @@ fn run(cli: Cli) -> Result<()> {
             TaskCommand::Unwait { id, after } => {
                 print(&wait::remove(&mut store, actor()?, id, &after)?)
             }
+            TaskCommand::Drop { id, reason } => {
+                print(&task::drop(&mut store, actor()?, id, &reason)?)
+            }
+            TaskCommand::Edit { id, title, body } => print(&task::edit(
+                &mut store,
+                actor()?,
+                id,
+                title.as_deref(),
+                body.as_deref(),
+            )?),
         },
         Command::Decision(command) => match command {
             DecisionCommand::Ask {

@@ -128,3 +128,16 @@ fn the_overview_shows_the_newest_done_tasks() {
     assert!(!done.contains("still open"), "{page}");
     at(done, "href=\"/tasks?state=done\"");
 }
+
+#[test]
+fn the_filter_keeps_only_the_dropped_tasks() {
+    let mut f = fixture();
+    let done = f.task("A done task", "", None);
+    task::done(&mut f.store, "tester", done).unwrap();
+    let dropped = f.task("A dropped task", "", None);
+    task::drop(&mut f.store, "tester", dropped, "Not needed.").unwrap();
+    let page = f.page("/tasks?state=dropped");
+    at(&page, "A dropped task");
+    assert!(!page.contains("A done task"), "{page}");
+    at(&f.page("/tasks"), "href=\"/tasks?state=dropped\"");
+}
