@@ -171,6 +171,19 @@ impl Fab {
         }
     }
 
+    /// The number of errors that the tick recorded.
+    fn failures(&self) -> usize {
+        let all = crate::event::Filter {
+            subject: None,
+            after: None,
+        };
+        crate::event::list(&self.store, &all)
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "tick.failed")
+            .count()
+    }
+
     fn starts(&self) -> usize {
         self.runner.started.borrow().len()
     }
@@ -335,8 +348,8 @@ fn a_forge_failure_leaves_the_run_open_and_the_next_tick_tries_again() {
     fab.tick();
     fab.end(task, Some("h1"), Fab::report("Done."));
     fab.forge.fail_open.set(true);
-    let settings = Settings { slots: fab.slots };
-    assert!(tick(&mut fab.store, &fab.forge, &fab.runner, &settings).is_err());
+    fab.tick();
+    assert_eq!(fab.failures(), 1);
     assert_eq!(session::open_runs(&fab.store).unwrap().len(), 1);
     fab.tick();
     assert_eq!(fab.forge.opened.borrow().len(), 1);
@@ -349,8 +362,8 @@ fn a_failed_start_goes_to_the_owner() {
     let mut fab = Fab::new();
     fab.add("One");
     fab.runner.fail_start.set(true);
-    let settings = Settings { slots: fab.slots };
-    assert!(tick(&mut fab.store, &fab.forge, &fab.runner, &settings).is_err());
+    fab.tick();
+    assert_eq!(fab.failures(), 1);
     fab.tick();
     let open = fab.open_decisions();
     assert_eq!(open.len(), 1, "the task does not wait without a decision");
@@ -563,8 +576,8 @@ fn feedback_whose_run_did_not_start_is_given_again() {
     let mut fab = Fab::new();
     fab.with_pr(|pr| pr.checks = Outcome::Failure);
     fab.runner.fail_start.set(true);
-    let settings = Settings { slots: fab.slots };
-    assert!(tick(&mut fab.store, &fab.forge, &fab.runner, &settings).is_err());
+    fab.tick();
+    assert_eq!(fab.failures(), 1);
     fab.tick();
     assert!(
         fab.open_decisions().is_empty(),
@@ -572,4 +585,38 @@ fn feedback_whose_run_did_not_start_is_given_again() {
     );
     assert_eq!(fab.starts(), 2);
     assert!(fab.last_prompt().contains("FixChecks"));
+}
+
+#[test]
+fn an_error_of_one_task_does_not_stop_the_others() {
+    let mut fab = Fab::new();
+    let one = fab.add("One");
+    let two = fab.add("Two");
+    fab.tick();
+    fab.end(one, Some("h1"), Fab::report("Done."));
+    fab.end(two, Some("h2"), Fab::report("Done."));
+    fab.forge.fail_open.set(true);
+    fab.tick();
+    assert_eq!(fab.failures(), 1);
+    assert_eq!(
+        fab.forge.opened.borrow().len(),
+        1,
+        "the other task opens its pull request"
+    );
+}
+
+#[test]
+fn the_same_error_twice_goes_to_the_owner_once() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, Some("h1"), Fab::report("Done."));
+    for _ in 0..3 {
+        fab.forge.fail_open.set(true);
+        fab.tick();
+    }
+    assert_eq!(fab.failures(), 3);
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert!(open[0].question.contains("the forge failed"));
 }

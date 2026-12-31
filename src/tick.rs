@@ -113,181 +113,232 @@ pub fn tick(
     runner: &dyn Runner,
     settings: &Settings,
 ) -> Result<()> {
+    // An error of one task stops only that task: the tick records it, and goes on.
     for run in session::open_runs(store)? {
-        if let RunState::Ended(exit, output) = runner.state(&run)? {
-            finish(store, forge, &run, exit, output)?;
+        let result = match runner.state(&run) {
+            Ok(RunState::Ended(exit, output)) => finish(store, forge, &run, exit, output),
+            Ok(RunState::Running) => Ok(()),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = result {
+            failed(store, run.task, &err)?;
         }
     }
     let running: Vec<i64> = session::open_runs(store)?.iter().map(|r| r.task).collect();
     let mut busy = running.len();
     let mut merged = false;
     for task in task::list(store, task::States::Open)? {
+        if running.contains(&task.id) {
+            continue;
+        }
         let id = task.id;
-        if running.contains(&id) {
-            continue;
+        if let Err(err) = step(store, forge, runner, settings, task, &mut busy, &mut merged) {
+            failed(store, id, &err)?;
         }
-        let decisions = decision::for_task(store, id)?;
-        if decisions.iter().any(|d| d.answer.is_none()) {
-            continue;
-        }
-        let mut answers = Vec::new();
-        for d in decisions.iter().filter(|d| d.delivered_at.is_none()) {
-            let answer = d.answer.as_deref().unwrap_or_default();
-            if d.kind == "approval"
-                && d.answered_by.as_deref() == Some(decision::OWNER)
-                && answer.trim().eq_ignore_ascii_case(decision::APPROVE)
-            {
-                if let Some(head) = &d.head {
-                    session::set(store, ACTOR, id, Field::ApprovedHead, head)?;
-                }
-                decision::deliver(store, ACTOR, d.id)?;
-                // The gate can give another step for the owner, which the tick then asks.
-                session::set(store, ACTOR, id, Field::AskedHead, "")?;
-            } else {
-                answers.push(d);
+    }
+    Ok(())
+}
+
+/// Records the error of a task. The same error twice in a row goes to the owner, once: the
+/// cause does not go away by itself.
+fn failed(store: &mut Store, task: i64, err: &anyhow::Error) -> Result<()> {
+    let error = format!("{err:#}");
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        after: None,
+    };
+    let again = event::list(store, &filter)?
+        .last()
+        .is_some_and(|e| e.kind == "tick.failed" && e.data["error"] == error.as_str());
+    record(store, task, "tick.failed", json!({"error": error}))?;
+    let open = decision::for_task(store, task)?
+        .iter()
+        .any(|d| d.answer.is_none());
+    if again && !open {
+        decision::ask(
+            store,
+            ACTOR,
+            task,
+            &format!(
+                "The tick fails for task {task} each time, with this error:\n\n{error}\n\nHow does the builder continue?"
+            ),
+            &stuck_options(task),
+            Some(GUIDE),
+        )?;
+    }
+    Ok(())
+}
+
+/// Takes the next step for one open task that has no run.
+fn step(
+    store: &mut Store,
+    forge: &dyn Forge,
+    runner: &dyn Runner,
+    settings: &Settings,
+    task: task::Task,
+    busy: &mut usize,
+    merged: &mut bool,
+) -> Result<()> {
+    let id = task.id;
+    let decisions = decision::for_task(store, id)?;
+    if decisions.iter().any(|d| d.answer.is_none()) {
+        return Ok(());
+    }
+    let mut answers = Vec::new();
+    for d in decisions.iter().filter(|d| d.delivered_at.is_none()) {
+        let answer = d.answer.as_deref().unwrap_or_default();
+        if d.kind == "approval"
+            && d.answered_by.as_deref() == Some(decision::OWNER)
+            && answer.trim().eq_ignore_ascii_case(decision::APPROVE)
+        {
+            if let Some(head) = &d.head {
+                session::set(store, ACTOR, id, Field::ApprovedHead, head)?;
             }
-        }
-        // Read the session after the approvals, which change it.
-        let session = session::get(store, id)?;
-        if !answers.is_empty() {
-            if busy >= settings.slots {
-                continue;
-            }
-            let mut prompt = String::from("The owner answered your questions.\n");
-            for d in &answers {
-                prompt.push_str(&format!(
-                    "\n## {}\n\n{}\n",
-                    d.question,
-                    d.answer.as_deref().unwrap_or_default()
-                ));
-            }
-            prompt.push_str(&format!("\n{RESUME}"));
-            let session = match session {
-                Some(s) => s,
-                None => session::create(store, ACTOR, id, &runner.new_session()?)?,
-            };
-            begin(store, runner, &session, &task, "answer", &prompt)?;
-            for d in answers {
-                decision::deliver(store, ACTOR, d.id)?;
-            }
-            // The builder had a chance to act on the answers, so the tick can ask again.
+            decision::deliver(store, ACTOR, d.id)?;
+            // The gate can give another step for the owner, which the tick then asks.
             session::set(store, ACTOR, id, Field::AskedHead, "")?;
-            busy += 1;
-            continue;
+        } else {
+            answers.push(d);
         }
-        let Some(session) = session else {
-            if busy < settings.slots {
-                let session = session::create(store, ACTOR, id, &runner.new_session()?)?;
-                begin(store, runner, &session, &task, "start", "")?;
-                busy += 1;
-            }
-            continue;
+    }
+    // Read the session after the approvals, which change it.
+    let session = session::get(store, id)?;
+    if !answers.is_empty() {
+        if *busy >= settings.slots {
+            return Ok(());
+        }
+        let mut prompt = String::from("The owner answered your questions.\n");
+        for d in &answers {
+            prompt.push_str(&format!(
+                "\n## {}\n\n{}\n",
+                d.question,
+                d.answer.as_deref().unwrap_or_default()
+            ));
+        }
+        prompt.push_str(&format!("\n{RESUME}"));
+        let session = match session {
+            Some(s) => s,
+            None => session::create(store, ACTOR, id, &runner.new_session()?)?,
         };
-        let Some(pr) = session.pr else {
-            // No run, no open decision, and no pull request: a start failed. The owner decides.
+        begin(store, runner, &session, &task, "answer", &prompt)?;
+        for d in answers {
+            decision::deliver(store, ACTOR, d.id)?;
+        }
+        // The builder had a chance to act on the answers, so the tick can ask again.
+        session::set(store, ACTOR, id, Field::AskedHead, "")?;
+        *busy += 1;
+        return Ok(());
+    }
+    let Some(session) = session else {
+        if *busy < settings.slots {
+            let session = session::create(store, ACTOR, id, &runner.new_session()?)?;
+            begin(store, runner, &session, &task, "start", "")?;
+            *busy += 1;
+        }
+        return Ok(());
+    };
+    let Some(pr) = session.pr else {
+        // No run, no open decision, and no pull request: a start failed. The owner decides.
+        decision::ask(
+            store,
+            ACTOR,
+            id,
+            "The builder has no pull request and no run, for example because its start failed. How does the builder continue?",
+            &stuck_options(id),
+            Some(GUIDE),
+        )?;
+        return Ok(());
+    };
+    let mut state = forge.pull_request(pr)?;
+    state.approved = session.approved_head.clone();
+    let head = state.head.clone();
+    let step = gate::step(&state);
+    match step {
+        Step::Merged => {
+            task::done(store, ACTOR, id)?;
+            record(store, id, "pr.ended", json!({"pr": pr, "head": head}))?;
+        }
+        Step::Closed => {
+            // Anyone with access to the forge can close a pull request, and only the owner
+            // drops a task. The next commits of the builder open a new pull request.
+            session::forget_pr(store, ACTOR, id)?;
+            let resume = "Write guidance: the builder resumes with the answer, and its next commits open a new pull request.";
+            let drop = drop_task(id);
             decision::ask(
                 store,
                 ACTOR,
                 id,
-                "The builder has no pull request and no run, for example because its start failed. How does the builder continue?",
-                &stuck_options(id),
-                Some(GUIDE),
+                &format!("Pull request #{pr} closed without a merge. How does task {id} continue?"),
+                &[drop.clone(), resume.to_string()],
+                Some(&drop),
             )?;
-            continue;
-        };
-        let mut state = forge.pull_request(pr)?;
-        state.approved = session.approved_head.clone();
-        let head = state.head.clone();
-        let step = gate::step(&state);
-        match step {
-            Step::Merged => {
-                task::done(store, ACTOR, id)?;
-                record(store, id, "pr.ended", json!({"pr": pr, "head": head}))?;
-            }
-            Step::Closed => {
-                // Anyone with access to the forge can close a pull request, and only the owner
-                // drops a task. The next commits of the builder open a new pull request.
-                session::forget_pr(store, ACTOR, id)?;
-                let resume = "Write guidance: the builder resumes with the answer, and its next commits open a new pull request.";
-                let drop = drop_task(id);
-                decision::ask(
-                    store,
-                    ACTOR,
-                    id,
-                    &format!(
-                        "Pull request #{pr} closed without a merge. How does task {id} continue?"
-                    ),
-                    &[drop.clone(), resume.to_string()],
-                    Some(&drop),
-                )?;
-            }
-            Step::Wait(_) => {}
-            Step::FixChecks | Step::FixReview | Step::FixConflict => {
-                if session.fed_head.as_deref() == Some(head.as_str()) {
-                    if session.asked_head.as_deref() != Some(head.as_str()) {
-                        decision::ask(
-                            store,
-                            ACTOR,
-                            id,
-                            &format!(
-                                "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. How does the builder continue?"
-                            ),
-                            &stuck_options(id),
-                            Some(GUIDE),
-                        )?;
-                        session::set(store, ACTOR, id, Field::AskedHead, &head)?;
-                    }
-                } else if busy < settings.slots {
-                    let feedback = forge.feedback(pr, &step)?;
-                    begin(
-                        store,
-                        runner,
-                        &session,
-                        &task,
-                        reason(&step),
-                        &format!("{feedback}\n\n{RESUME}"),
-                    )?;
-                    // After the start: a builder whose run did not start did not get the feedback.
-                    session::set(store, ACTOR, id, Field::FedHead, &head)?;
-                    busy += 1;
-                }
-            }
-            Step::Update => {
-                forge.update(pr)?;
-                record(store, id, "pr.updated", json!({"pr": pr, "head": head}))?;
-            }
-            Step::Owner(why) => {
+        }
+        Step::Wait(_) => {}
+        Step::FixChecks | Step::FixReview | Step::FixConflict => {
+            if session.fed_head.as_deref() == Some(head.as_str()) {
                 if session.asked_head.as_deref() != Some(head.as_str()) {
-                    let question = format!("Pull request #{pr} waits for the owner: {why}.");
-                    if why == gate::NEEDS_APPROVAL {
-                        decision::ask_approval(
-                            store,
-                            ACTOR,
-                            id,
-                            &head,
-                            &format!("{question} Merge commit {head}?"),
-                        )?;
-                    } else {
-                        decision::ask(
-                            store,
-                            ACTOR,
-                            id,
-                            &format!("{question} How does the builder continue?"),
-                            &stuck_options(id),
-                            Some(GUIDE),
-                        )?;
-                    }
+                    decision::ask(
+                        store,
+                        ACTOR,
+                        id,
+                        &format!(
+                            "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. How does the builder continue?"
+                        ),
+                        &stuck_options(id),
+                        Some(GUIDE),
+                    )?;
                     session::set(store, ACTOR, id, Field::AskedHead, &head)?;
                 }
+            } else if *busy < settings.slots {
+                let feedback = forge.feedback(pr, &step)?;
+                begin(
+                    store,
+                    runner,
+                    &session,
+                    &task,
+                    reason(&step),
+                    &format!("{feedback}\n\n{RESUME}"),
+                )?;
+                // After the start: a builder whose run did not start did not get the feedback.
+                session::set(store, ACTOR, id, Field::FedHead, &head)?;
+                *busy += 1;
             }
-            Step::Merge => {
-                // One merge in each tick: the other pull requests are then behind, and are
-                // checked again on top of this one.
-                if !merged {
-                    forge.merge(pr, &head)?;
-                    merged = true;
-                    record(store, id, "pr.merged", json!({"pr": pr, "head": head}))?;
+        }
+        Step::Update => {
+            forge.update(pr)?;
+            record(store, id, "pr.updated", json!({"pr": pr, "head": head}))?;
+        }
+        Step::Owner(why) => {
+            if session.asked_head.as_deref() != Some(head.as_str()) {
+                let question = format!("Pull request #{pr} waits for the owner: {why}.");
+                if why == gate::NEEDS_APPROVAL {
+                    decision::ask_approval(
+                        store,
+                        ACTOR,
+                        id,
+                        &head,
+                        &format!("{question} Merge commit {head}?"),
+                    )?;
+                } else {
+                    decision::ask(
+                        store,
+                        ACTOR,
+                        id,
+                        &format!("{question} How does the builder continue?"),
+                        &stuck_options(id),
+                        Some(GUIDE),
+                    )?;
                 }
+                session::set(store, ACTOR, id, Field::AskedHead, &head)?;
+            }
+        }
+        Step::Merge => {
+            // One merge in each tick: the other pull requests are then behind, and are
+            // checked again on top of this one.
+            if !*merged {
+                forge.merge(pr, &head)?;
+                *merged = true;
+                record(store, id, "pr.merged", json!({"pr": pr, "head": head}))?;
             }
         }
     }

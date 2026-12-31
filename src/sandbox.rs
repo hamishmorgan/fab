@@ -6,6 +6,10 @@
 //! the home of the agent, the output directory of the run, and a private `/tmp` are writable. The
 //! mirror is read-only, so that the builder can fetch the newest default branch. The builder gets
 //! no GitHub credentials. The network is open.
+//!
+//! `systemd-run --user` could supervise the runs. The fab does not use it, because `setsid` needs no
+//! session bus, and keeps all the state of a run in the directory of the run, where the tick
+//! reads it.
 
 use crate::layout::Layout;
 use crate::session::Run;
@@ -173,25 +177,31 @@ echo $? > "$RUN/exit"
 
     fn state(&self, run: &Run) -> Result<RunState> {
         let dir = self.layout.run(run.task, run.id);
-        if let Ok(exit) = std::fs::read_to_string(dir.join("exit")) {
-            let exit = exit.trim().parse().ok();
-            return Ok(RunState::Ended(
-                exit,
-                output(&dir, &self.layout.out(run.task, run.id), &self.token),
-            ));
+        let out = self.layout.out(run.task, run.id);
+        let exit = || {
+            std::fs::read_to_string(dir.join("exit"))
+                .ok()
+                .map(|exit| exit.trim().parse().ok())
+        };
+        let ended = |exit| Ok(RunState::Ended(exit, output(&dir, &out, &self.token)));
+        if let Some(exit) = exit() {
+            return ended(exit);
         }
-        if let Ok(pid) = std::fs::read_to_string(dir.join("pid")) {
-            if Path::new("/proc").join(pid.trim()).exists() {
-                return Ok(RunState::Running);
-            }
-            // The process is gone and left no exit status: the host lost the run.
-            return Ok(RunState::Ended(
-                None,
-                output(&dir, &self.layout.out(run.task, run.id), &self.token),
-            ));
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap_or_default();
+        let Ok(pid) = pid.trim().parse::<u32>() else {
+            // setsid -f returns before the run writes all of its process id.
+            return Ok(RunState::Running);
+        };
+        // The host can give the id of a lost run to another process. The arguments of the run
+        // have the path of its output directory.
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"));
+        let path = out.to_string_lossy();
+        if cmdline.is_ok_and(|c| String::from_utf8_lossy(&c).contains(path.as_ref())) {
+            return Ok(RunState::Running);
         }
-        // setsid -f returns before the run writes its process id.
-        Ok(RunState::Running)
+        // The run can write its exit status and end between the two reads. If it did not, the
+        // host lost the run.
+        ended(exit().flatten())
     }
 }
 

@@ -167,6 +167,9 @@ impl Forge for GitHub {
         if old == head {
             return Ok(Some(Pushed { head, new: false }));
         }
+        // The repository is public, and CI finds a secret only after the push. The builder can
+        // change the hooks of its clone, so code runs the check here.
+        no_secrets(&mirror, &head)?;
         git(
             &mirror,
             &[
@@ -320,6 +323,23 @@ fn level(repo: &Path, head: &str) -> Result<Level> {
     Ok(record.level(paths.lines()))
 }
 
+/// Fails if the commits from the default branch to `head` have a secret, or if the check cannot
+/// run.
+fn no_secrets(repo: &Path, head: &str) -> Result<()> {
+    let scan = Command::new("gitleaks")
+        .args(["git", "--no-banner", "--redact", "--log-opts"])
+        .arg(format!("main..{head}"))
+        .arg(repo)
+        .output()
+        .context("cannot run gitleaks")?;
+    if !scan.status.success() {
+        bail!(
+            "the secret check failed on the commits of the builder, so the tick does not push them"
+        );
+    }
+    Ok(())
+}
+
 /// Runs git in `dir`, a repository that code owns.
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     run(Command::new("git")
@@ -403,6 +423,29 @@ mod tests {
             .unwrap()
             .trim()
             .to_string()
+    }
+
+    #[test]
+    fn the_secret_check_finds_a_token_in_the_commits_of_a_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        commit(repo, &[("a.md", "a\n")], "seed");
+        git(repo, &["checkout", "-q", "-b", "change"]).unwrap();
+        let clean = commit(repo, &[("a.md", "b\n")], "clean");
+        no_secrets(repo, &clean).unwrap();
+        // A new random token in the form of GitHub, so that no token is in this file.
+        let random = |_| std::fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();
+        let token: String = (0..2)
+            .map(random)
+            .collect::<String>()
+            .replace(['-', '\n'], "");
+        let leak = commit(
+            repo,
+            &[("b.toml", &format!("token = \"ghp_{}\"\n", &token[..36]))],
+            "leak",
+        );
+        assert!(no_secrets(repo, &leak).is_err());
     }
 
     #[test]
