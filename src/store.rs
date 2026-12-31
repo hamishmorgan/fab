@@ -91,6 +91,15 @@ CREATE TABLE routines (
 -- The routine that added the task.
 ALTER TABLE tasks ADD COLUMN routine INTEGER REFERENCES routines (id);
 "#,
+    r#"
+-- A wait: the task waits while the task `after` is open.
+CREATE TABLE waits (
+  task INTEGER NOT NULL REFERENCES tasks (id),
+  after INTEGER NOT NULL REFERENCES tasks (id),
+  PRIMARY KEY (task, after),
+  CHECK (task <> after)
+);
+"#,
 ];
 
 /// An open store.
@@ -190,12 +199,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
         let mut store = Store::open(&path).unwrap();
-        crate::task::add(&mut store, "tester", "One", "", None).unwrap();
+        crate::task::add(&mut store, "tester", "One", "", None, &[]).unwrap();
         drop(store);
         let mut store = Store::open_read_only(&path).unwrap();
         let tasks = crate::task::list(&store, crate::task::States::All).unwrap();
         assert_eq!(tasks.len(), 1);
-        assert!(crate::task::add(&mut store, "tester", "Two", "", None).is_err());
+        assert!(crate::task::add(&mut store, "tester", "Two", "", None, &[]).is_err());
     }
 
     #[test]

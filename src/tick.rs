@@ -1,6 +1,7 @@
 //! The tick: one pass of the fab. It ends the runs that finished, fires the routines that are due,
-//! and then takes the next step for each open task. A tick is safe to repeat: each step depends
-//! only on the store, on the state of the forge, and on the time of the tick.
+//! and then takes the next step for each open task that does not wait for another open task. A
+//! tick is safe to repeat: each step depends only on the store, on the state of the forge, and on
+//! the time of the tick.
 //!
 //! The builder of a task is one agent session in a sandbox with no credentials. It commits, and
 //! stops. The tick pushes its commits to the branch of the task, opens the pull request, and
@@ -28,13 +29,22 @@ pub trait Forge {
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64>;
     fn comment(&self, number: i64, body: &str) -> Result<()>;
     /// Merges the default branch into the branch of a pull request.
-    fn update(&self, number: i64) -> Result<()>;
+    fn update(&self, number: i64) -> Result<Update>;
     /// Asks the owner to review a pull request.
     fn request_review(&self, number: i64) -> Result<()>;
     /// Merges a pull request, only if its head is still `head`.
     fn merge(&self, number: i64, head: &str) -> Result<()>;
     /// What the builder needs to know to fix the step: a log of the failed checks, or the review.
     fn feedback(&self, number: i64, step: &Step) -> Result<String>;
+}
+
+/// The result of an update of a pull request.
+#[derive(Debug, PartialEq)]
+pub enum Update {
+    Done,
+    /// The default branch conflicts with the branch of the pull request, so the forge did not
+    /// update it.
+    Conflict,
 }
 
 /// What a run of the builder left.
@@ -58,11 +68,18 @@ pub struct Output {
     pub resets_at: Option<u64>,
 }
 
+/// A task that a builder adds.
 #[derive(Debug, Clone, Deserialize)]
 pub struct NewTask {
     pub title: String,
     #[serde(default)]
     pub body: String,
+    /// The ids of existing tasks that the task waits for.
+    #[serde(default)]
+    pub after: Vec<i64>,
+    /// The positions of earlier entries that the task waits for. The first entry is 1.
+    #[serde(default)]
+    pub after_entries: Vec<usize>,
 }
 
 /// The state of a run.
@@ -128,7 +145,8 @@ pub fn tick(
     }
     let mut merged = false;
     for task in task::list(store, task::States::Open)? {
-        if running.contains(&task.id) {
+        // A task that waits takes no step, so it holds no slot.
+        if running.contains(&task.id) || task.waiting {
             continue;
         }
         let id = task.id;
@@ -258,7 +276,11 @@ fn step(
     };
     let state = forge.pull_request(pr)?;
     let head = state.head.clone();
-    let step = gate::step(&state);
+    let mut step = gate::step(&state);
+    // GitHub can refuse the update for a conflict before it says that the pull request conflicts.
+    if matches!(step, Step::Update) && forge.update(pr)? == Update::Conflict {
+        step = Step::FixConflict;
+    }
     match step {
         Step::Merged => {
             task::done(store, ACTOR, id)?;
@@ -305,7 +327,6 @@ fn step(
             }
         }
         Step::Update => {
-            forge.update(pr)?;
             record(store, id, "pr.updated", json!({"pr": pr, "head": head}))?;
         }
         Step::Owner(why) => {
@@ -444,7 +465,10 @@ uncommitted. After you stop, code pushes your commits and opens a pull request. 
 resumes with the results of the checks and of an independent review, which you then fix.
 
 To add tasks for other work that you find, write a JSON array of objects with \"title\" and \"body\" to \
-the file $FAB_OUT/tasks.json. If the task needs a decision by the owner, write an object with \
+the file $FAB_OUT/tasks.json. To make a task wait, so that no builder starts it until the tasks that \
+it waits for are done, give its object \"after\" (an array of the ids of existing tasks), \
+\"after_entries\" (an array of the positions of earlier entries in the same file; the first entry is \
+1), or both. If the task needs a decision by the owner, write an object with \
 \"question\", \"options\" (an array of strings), and \"recommendation\" to $FAB_OUT/decision.json, and \
 stop. This session resumes with the answer.
 
@@ -513,6 +537,9 @@ fn finish(
         // The owner dropped the task while its builder ran: keep only the record of the run.
         return session::end_run(store, ACTOR, run, exit, &output.usage, &output.report);
     }
+    // Before any change, so that a run whose tasks the tick cannot add stays open, and the tick
+    // records the error.
+    check_waits(store, &output.tasks)?;
     let pushed = forge.push(run, &branch(id))?;
     let has_pr = match (&pushed, session.pr) {
         (Some(head), None) => {
@@ -542,18 +569,27 @@ fn finish(
     let actor = format!("builder/task-{id}");
     // A resumed builder can write the tasks of its earlier runs again, so an open subtask with
     // the same title is not added again.
-    let mut open: Vec<String> = task::list(store, task::States::Open)?
+    let mut open: Vec<(String, i64)> = task::list(store, task::States::Open)?
         .into_iter()
         .filter(|t| t.parent == Some(id))
-        .map(|t| t.title)
+        .map(|t| (t.title, t.id))
         .collect();
     let mut added = Vec::new();
+    // The id of each entry: the task that the tick adds, or the open subtask with its title.
+    let mut ids: Vec<i64> = Vec::new();
     for new in &output.tasks {
-        if open.contains(&new.title) {
+        if let Some((_, existing)) = open.iter().find(|(title, _)| *title == new.title) {
+            ids.push(*existing);
             continue;
         }
-        added.push(task::add(store, &actor, &new.title, &new.body, Some(id))?.id);
-        open.push(new.title.clone());
+        let mut after = new.after.clone();
+        after.extend(new.after_entries.iter().map(|&p| ids[p - 1]));
+        after.sort_unstable();
+        after.dedup();
+        let task = task::add(store, &actor, &new.title, &new.body, Some(id), &after)?;
+        added.push(task.id);
+        ids.push(task.id);
+        open.push((new.title.clone(), task.id));
     }
     if let Some(d) = &output.decision {
         decision::ask(store, &actor, id, d)?;
@@ -584,6 +620,24 @@ fn finish(
             recommendation: Some(drop),
         };
         decision::ask(store, ACTOR, id, &question)?;
+    }
+    Ok(())
+}
+
+/// Refuses tasks of a builder that wait for a task that does not exist, or for an entry that is
+/// not earlier.
+fn check_waits(store: &Store, tasks: &[NewTask]) -> Result<()> {
+    for (i, new) in tasks.iter().enumerate() {
+        for &a in &new.after {
+            task::show(store, a)?;
+        }
+        for &p in &new.after_entries {
+            anyhow::ensure!(
+                (1..=i).contains(&p),
+                "entry {} of tasks.json waits for entry {p}, which is not an earlier entry",
+                i + 1
+            );
+        }
     }
     Ok(())
 }

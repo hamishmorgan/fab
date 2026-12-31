@@ -7,7 +7,7 @@ The [charter](charter/README.md) says what good looks like. It is the source of 
 ## How it works
 
 1. A task in the store is work for the fab. The owner and overseers add tasks with the command `fab`. A builder can add tasks too: subtasks of its own task. A [routine](#routines) adds tasks on a schedule or on an event. The tick does not add a subtask again while an open subtask of the same task has its title.
-2. The loop runs `fab tick`, and then pauses for a minute. The tick fires the routines that are due, and then starts a builder agent in a sandbox for each open task, up to the number of slots (`FAB_SLOTS`), the most runs at the same time. The tick opens a pull request with the commits of the builder.
+2. The loop runs `fab tick`, and then pauses for a minute. The tick fires the routines that are due, and then starts a builder agent in a sandbox for each open task that does not [wait](#queue-work-with-after), up to the number of slots (`FAB_SLOTS`), the most runs at the same time. The tick opens a pull request with the commits of the builder.
 3. CI runs the checks, and then the review. The tick resumes the builder with the failed checks, the blocking findings, and conflicts. A builder that waits gives up its sandbox. The tick has no cap on the runs of a builder: the builder writes a decision when its attempts do not narrow the problem, and the tick asks the owner when a fix run gives the same commit again. A run that stops at the usage limit of the subscription is not a question for the owner: the tick starts no runs until the limit resets, or for 30 minutes when the transcript gives no time of the reset, and then resumes the session with the same reason.
 4. When the checks pass and the review has no blocking findings, the tick merges the change, at most one change in each tick. A change to a protected path waits for a review on GitHub by the owner that approves its newest commit.
 5. A question of a builder is a decision in the store too. Only its task waits for the answer.
@@ -33,6 +33,18 @@ fab routine start 1    # an event trigger skips the events from while it was sto
 ```
 
 cron or a systemd timer could add tasks on a schedule. The fab does not use them, because a routine also fires on events in the store, adds no task while its last task is open, and uses the time of the tick, so that tests control it.
+
+## Queue work with after
+
+A task can wait for other tasks. The tick takes no step for a task while a task that it waits for is open: it starts no run for it, and merges nothing for it. A task that waits takes no slot. A done task no longer blocks.
+
+- `fab task add --title <title> --after 6,7` adds a task that waits for tasks 6 and 7.
+- `fab task wait <id> --after <ids>` makes an open task wait for more tasks, and `fab task unwait <id> --after <ids>` ends waits.
+- A wait can name only a task that exists. The store refuses a wait of a task for itself, and a wait that makes a cycle.
+- `fab task list` and `fab task show` give the waits of each task in `after`, and `waiting` is true for an open task that waits for an open task. The UI shows what each waiting task waits for.
+- A builder orders its subtasks in `$FAB_OUT/tasks.json`: an entry waits for existing tasks with `"after": [<id>, ...]`, and for earlier entries with `"after_entries": [<position>, ...]`, where the first entry is 1. The tick gives each entry the id of the task that it adds. The tick adds no task of a run whose entries wait for a task that does not exist or for an entry that is not earlier, and records the error.
+
+Each wait records an event: `task.added` gives the waits of a new task, and `task.waited` and `task.unwaited` give each change.
 
 ## The command `fab`
 

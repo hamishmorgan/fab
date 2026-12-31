@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use fab::github::GitHub;
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
-use fab::{Store, decision, event, routine, task, tick};
+use fab::{Store, decision, event, routine, task, tick, wait};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -25,7 +25,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Add, list, show, and finish tasks.
+    /// Add, list, show, order, and finish tasks.
     #[command(subcommand)]
     Task(TaskCommand),
     /// Ask, list, and answer decisions.
@@ -95,6 +95,10 @@ enum TaskCommand {
         /// The task that this task is part of.
         #[arg(long)]
         parent: Option<i64>,
+        /// The tasks that this task waits for, separated by commas. The tick takes no step for the
+        /// task while one of them is open.
+        #[arg(long, value_delimiter = ',')]
+        after: Vec<i64>,
     },
     /// List tasks, oldest first.
     List {
@@ -105,6 +109,20 @@ enum TaskCommand {
     Show { id: i64 },
     /// Mark an open task as done.
     Done { id: i64 },
+    /// Make an open task wait for other tasks.
+    Wait {
+        id: i64,
+        /// The tasks to wait for, separated by commas.
+        #[arg(long, value_delimiter = ',', required = true)]
+        after: Vec<i64>,
+    },
+    /// End waits of an open task.
+    Unwait {
+        id: i64,
+        /// The tasks to wait for no longer, separated by commas.
+        #[arg(long, value_delimiter = ',', required = true)]
+        after: Vec<i64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -210,10 +228,22 @@ fn run(cli: Cli) -> Result<()> {
                 title,
                 body,
                 parent,
-            } => print(&task::add(&mut store, actor()?, &title, &body, parent)?),
+                after,
+            } => print(&task::add(
+                &mut store,
+                actor()?,
+                &title,
+                &body,
+                parent,
+                &after,
+            )?),
             TaskCommand::List { state } => print(&task::list(&store, state)?),
             TaskCommand::Show { id } => print(&task::show(&store, id)?),
             TaskCommand::Done { id } => print(&task::done(&mut store, actor()?, id)?),
+            TaskCommand::Wait { id, after } => print(&wait::add(&mut store, actor()?, id, &after)?),
+            TaskCommand::Unwait { id, after } => {
+                print(&wait::remove(&mut store, actor()?, id, &after)?)
+            }
         },
         Command::Decision(command) => match command {
             DecisionCommand::Ask {

@@ -24,6 +24,8 @@ struct FakeForge {
     break_pull_request: std::cell::Cell<bool>,
     /// GitHub refuses each review request, as for a pull request of the owner.
     refuse_reviews: std::cell::Cell<bool>,
+    /// Each update fails with a conflict.
+    update_conflicts: std::cell::Cell<bool>,
 }
 
 impl Forge for FakeForge {
@@ -56,9 +58,12 @@ impl Forge for FakeForge {
         self.comments.borrow_mut().push((number, body.into()));
         Ok(())
     }
-    fn update(&self, number: i64) -> Result<()> {
+    fn update(&self, number: i64) -> Result<Update> {
+        if self.update_conflicts.get() {
+            return Ok(Update::Conflict);
+        }
         self.updated.borrow_mut().push(number);
-        Ok(())
+        Ok(Update::Done)
     }
     fn request_review(&self, number: i64) -> Result<()> {
         self.review_requests.borrow_mut().push(number);
@@ -150,7 +155,7 @@ impl Fab {
     }
 
     fn add(&mut self, title: &str) -> i64 {
-        task::add(&mut self.store, "owner", title, "The body.", None)
+        task::add(&mut self.store, "owner", title, "The body.", None, &[])
             .unwrap()
             .id
     }
@@ -264,6 +269,8 @@ fn the_first_prompt_says_what_the_sandbox_hides() {
     assert!(prompt.contains("a builder in the same sandbox can do"));
     assert!(prompt.contains("Do not read the store, the other tasks, or their runs"));
     assert!(prompt.contains("Never read the transcripts of agent sessions"));
+    assert!(prompt.contains("\"after\" (an array of the ids of existing tasks)"));
+    assert!(prompt.contains("\"after_entries\" (an array of the positions of earlier entries"));
 }
 
 #[test]
@@ -365,9 +372,17 @@ fn a_builder_does_not_add_an_open_subtask_again() {
     let mut fab = Fab::new();
     let task = fab.add("One");
     fab.tick();
-    let earlier = task::add(&mut fab.store, "builder/task-1", "Two", "", Some(task)).unwrap();
+    let earlier = task::add(&mut fab.store, "builder/task-1", "Two", "", Some(task), &[]).unwrap();
     task::done(&mut fab.store, "owner", earlier.id).unwrap();
-    task::add(&mut fab.store, "builder/task-1", "Three", "", Some(task)).unwrap();
+    task::add(
+        &mut fab.store,
+        "builder/task-1",
+        "Three",
+        "",
+        Some(task),
+        &[],
+    )
+    .unwrap();
     let output: Output = serde_json::from_str(
         r#"{"tasks": [{"title": "Two"}, {"title": "Three"}, {"title": "Four"}, {"title": "Four"}]}"#,
     )
@@ -566,6 +581,26 @@ fn a_change_behind_the_default_branch_is_updated() {
     fab.tick();
     assert_eq!(*fab.forge.updated.borrow(), vec![101]);
     assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn an_update_that_conflicts_resumes_the_builder_with_the_conflict() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.behind = true);
+    fab.forge.update_conflicts.set(true);
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    assert!(fab.last_prompt().contains("feedback for #101: FixConflict"));
+    assert_eq!(fab.failures(), 0);
+    assert!(fab.open_decisions().is_empty());
+
+    // As for a conflict that the forge gives, a builder with no new commit goes to the owner.
+    fab.end(task, None, Fab::report("No idea."));
+    fab.tick();
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    assert_eq!(fab.failures(), 0);
+    assert_eq!(fab.open_decisions().len(), 1);
 }
 
 #[test]
@@ -944,4 +979,84 @@ fn the_tick_fires_the_routines_before_it_starts_runs() {
     fab.now += 1;
     fab.tick();
     assert_eq!(task::list(&fab.store, task::States::Open).unwrap().len(), 1);
+}
+
+#[test]
+fn a_task_that_waits_does_not_start_or_take_a_slot_until_its_last_wait_is_done() {
+    let mut fab = Fab::new();
+    let one = fab.add("One");
+    let two = fab.add("Two");
+    let three = task::add(&mut fab.store, "owner", "Three", "", None, &[one, two])
+        .unwrap()
+        .id;
+    let four = fab.add("Four");
+    fab.slots = 3;
+    fab.tick();
+    let started: Vec<i64> = fab.runner.started.borrow().iter().map(|s| s.task).collect();
+    assert_eq!(
+        started,
+        vec![one, two, four],
+        "a task that waits takes no slot"
+    );
+
+    task::done(&mut fab.store, "owner", one).unwrap();
+    fab.end(one, None, Fab::report("Dropped."));
+    fab.tick();
+    assert_eq!(
+        fab.starts(),
+        3,
+        "a task waits while one of its waits is open"
+    );
+    task::done(&mut fab.store, "owner", two).unwrap();
+    fab.end(two, None, Fab::report("Dropped."));
+    fab.tick();
+    assert_eq!(fab.starts(), 4);
+    assert_eq!(fab.runner.started.borrow()[3].task, three);
+}
+
+#[test]
+fn a_builder_entry_can_wait_for_tasks_and_for_earlier_entries() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    let other = fab.add("Other");
+    fab.tick();
+    let output: Output = serde_json::from_str(&format!(
+        r#"{{"tasks": [{{"title": "Two"}}, {{"title": "Three", "after": [{other}], "after_entries": [1]}}]}}"#
+    ))
+    .unwrap();
+    fab.end(task, Some("h1"), output);
+    fab.tick();
+    let tasks = task::list(&fab.store, task::States::Open).unwrap();
+    let two = tasks.iter().find(|t| t.title == "Two").unwrap();
+    let three = tasks.iter().find(|t| t.title == "Three").unwrap();
+    assert_eq!(two.after, Vec::<i64>::new());
+    assert_eq!(three.after, vec![other, two.id]);
+    assert!(three.waiting);
+    assert_eq!(fab.failures(), 0);
+}
+
+#[test]
+fn a_builder_entry_that_waits_for_a_later_entry_or_a_missing_task_adds_no_tasks() {
+    for after in [
+        r#""after_entries": [2]"#,
+        r#""after_entries": [1]"#,
+        r#""after": [9]"#,
+    ] {
+        let mut fab = Fab::new();
+        let task = fab.add("One");
+        fab.tick();
+        let output: Output = serde_json::from_str(&format!(
+            r#"{{"tasks": [{{"title": "Two", {after}}}, {{"title": "Three"}}]}}"#
+        ))
+        .unwrap();
+        fab.end(task, Some("h1"), output);
+        fab.tick();
+        assert_eq!(fab.failures(), 1, "{after}");
+        assert_eq!(task::list(&fab.store, task::States::Open).unwrap().len(), 1);
+        assert_eq!(
+            session::open_runs(&fab.store).unwrap().len(),
+            1,
+            "the run stays open"
+        );
+    }
 }
