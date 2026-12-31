@@ -75,7 +75,6 @@ CREATE TABLE runs (
   ended_at TEXT,
   exit INTEGER
 );
-CREATE INDEX runs_open ON runs (ended_at);
 "#,
 ];
 

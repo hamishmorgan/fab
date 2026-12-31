@@ -15,9 +15,10 @@ struct Cli {
     /// The store. The default is store.db in $FAB_HOME, or in ~/.local/share/fab.
     #[arg(long, env = "FAB_STORE", global = true)]
     store: Option<PathBuf>,
-    /// Who runs the command. Each change records it.
-    #[arg(long, env = "FAB_ACTOR", default_value = "owner", global = true)]
-    actor: String,
+    /// Who runs the command, for example `owner`. Each change records it. A change needs it, and
+    /// has no default, so that no caller is the owner by accident.
+    #[arg(long, env = "FAB_ACTOR", global = true)]
+    actor: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -114,17 +115,21 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     let mut store = Store::open(&cli.store.map_or_else(default_store, Ok)?)?;
-    let actor = cli.actor.as_str();
+    let actor = || {
+        cli.actor
+            .as_deref()
+            .context("a change needs an actor: set --actor or FAB_ACTOR, for example to owner")
+    };
     match cli.command {
         Command::Task(command) => match command {
             TaskCommand::Add {
                 title,
                 body,
                 parent,
-            } => print(&task::add(&mut store, actor, &title, &body, parent)?),
+            } => print(&task::add(&mut store, actor()?, &title, &body, parent)?),
             TaskCommand::List { state } => print(&task::list(&store, state)?),
             TaskCommand::Show { id } => print(&task::show(&store, id)?),
-            TaskCommand::Done { id } => print(&task::done(&mut store, actor, id)?),
+            TaskCommand::Done { id } => print(&task::done(&mut store, actor()?, id)?),
         },
         Command::Decision(command) => match command {
             DecisionCommand::Ask {
@@ -134,7 +139,7 @@ fn run(cli: Cli) -> Result<()> {
                 recommendation,
             } => print(&decision::ask(
                 &mut store,
-                actor,
+                actor()?,
                 task,
                 &question,
                 &options,
@@ -142,7 +147,7 @@ fn run(cli: Cli) -> Result<()> {
             )?),
             DecisionCommand::List { all } => print(&decision::list(&store, all)?),
             DecisionCommand::Answer { id, answer } => {
-                print(&decision::answer(&mut store, actor, id, &answer)?)
+                print(&decision::answer(&mut store, actor()?, id, &answer)?)
             }
         },
         Command::Events { subject, after } => {

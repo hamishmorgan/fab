@@ -21,9 +21,9 @@ pub const ACTOR: &str = "fab";
 pub trait Forge {
     /// The state of a pull request. The tick sets `approved`.
     fn pull_request(&self, number: i64) -> Result<gate::PullRequest>;
-    /// Gets the commits of the last run of a task, and pushes them to the branch of the task.
-    /// Gives the new head, or none when the run made no new commits.
-    fn push(&self, run: &Run, branch: &str) -> Result<Option<String>>;
+    /// Gets the commits of a run, and pushes them to the branch of the task. Gives none when the
+    /// branch has no commits.
+    fn push(&self, run: &Run, branch: &str) -> Result<Option<Pushed>>;
     /// Opens a pull request, and gives its number.
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64>;
     fn comment(&self, number: i64, body: &str) -> Result<()>;
@@ -35,8 +35,16 @@ pub trait Forge {
     fn feedback(&self, number: i64, step: &Step) -> Result<String>;
 }
 
+/// The branch of a task after a push.
+#[derive(Debug)]
+pub struct Pushed {
+    pub head: String,
+    /// The run added commits.
+    pub new: bool,
+}
+
 /// What a run of the builder left.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 pub struct Output {
     /// The final message of the agent.
     #[serde(default)]
@@ -52,14 +60,14 @@ pub struct Output {
     pub usage: serde_json::Value,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct NewTask {
     pub title: String,
     #[serde(default)]
     pub body: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct NewDecision {
     pub question: String,
     #[serde(default)]
@@ -77,8 +85,10 @@ pub enum RunState {
 
 /// Runs builders in sandboxes.
 pub trait Runner {
-    /// Starts a run. `resume` is false for the first run of the agent session.
+    /// Starts a run. `resume` is true when the agent session exists.
     fn start(&self, run: &Run, agent_session: &str, resume: bool, prompt: &str) -> Result<()>;
+    /// The agent session exists, so a start resumes it.
+    fn has_session(&self, task: i64, agent_session: &str) -> bool;
     fn state(&self, run: &Run) -> Result<RunState>;
     /// A new id for an agent session.
     fn new_session(&self) -> Result<String>;
@@ -143,12 +153,7 @@ pub fn tick(
             if busy >= settings.slots {
                 continue;
             }
-            let mut prompt = if session::runs(store, id)?.is_empty() {
-                format!("{}\n", first_prompt(&task))
-            } else {
-                String::new()
-            };
-            prompt.push_str("The owner answered your questions.\n");
+            let mut prompt = String::from("The owner answered your questions.\n");
             for d in &answers {
                 prompt.push_str(&format!(
                     "\n## {}\n\n{}\n",
@@ -161,7 +166,7 @@ pub fn tick(
                 Some(s) => s,
                 None => session::create(store, ACTOR, id, &runner.new_session()?)?,
             };
-            begin(store, runner, &session, "answer", &prompt)?;
+            begin(store, runner, &session, &task, "answer", &prompt)?;
             for d in answers {
                 decision::deliver(store, ACTOR, d.id)?;
             }
@@ -173,13 +178,21 @@ pub fn tick(
         let Some(session) = session else {
             if busy < settings.slots {
                 let session = session::create(store, ACTOR, id, &runner.new_session()?)?;
-                begin(store, runner, &session, "start", &first_prompt(&task))?;
+                begin(store, runner, &session, &task, "start", "")?;
                 busy += 1;
             }
             continue;
         };
         let Some(pr) = session.pr else {
-            // The runs made no pull request, and the tick asked the owner what to do.
+            // No run, no open decision, and no pull request: a start failed. The owner decides.
+            decision::ask(
+                store,
+                ACTOR,
+                id,
+                "The builder has no pull request and no run, for example because its start failed. How does the builder continue?",
+                &stuck_options(id),
+                Some(GUIDE),
+            )?;
             continue;
         };
         let mut state = forge.pull_request(pr)?;
@@ -208,7 +221,7 @@ pub fn tick(
                                 "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. How does the builder continue?"
                             ),
                             &stuck_options(id),
-                            None,
+                            Some(GUIDE),
                         )?;
                         session::set(store, ACTOR, id, Field::AskedHead, &head)?;
                     }
@@ -219,6 +232,7 @@ pub fn tick(
                         store,
                         runner,
                         &session,
+                        &task,
                         reason(&step),
                         &format!("{feedback}\n\n{RESUME}"),
                     )?;
@@ -247,7 +261,7 @@ pub fn tick(
                             id,
                             &format!("{question} How does the builder continue?"),
                             &stuck_options(id),
-                            None,
+                            Some(GUIDE),
                         )?;
                     }
                     session::set(store, ACTOR, id, Field::AskedHead, &head)?;
@@ -272,11 +286,14 @@ const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. R
 need the newest default branch. Your final message is your report.";
 
 /// The options of a question about a builder that cannot go on alone.
+const GUIDE: &str = "Write guidance: the builder resumes with the answer.";
+
+fn drop_task(task: i64) -> String {
+    format!("Drop the task: run `fab task done {task}`.")
+}
+
 fn stuck_options(task: i64) -> Vec<String> {
-    vec![
-        "Write guidance: the builder resumes with the answer.".to_string(),
-        format!("Drop the task: run `fab task done {task}`."),
-    ]
+    vec![GUIDE.to_string(), drop_task(task)]
 }
 
 fn reason(step: &Step) -> &'static str {
@@ -312,24 +329,32 @@ Your final message is your report. Say what you did, what remains, and what you 
     )
 }
 
-/// Records the start of a run, and starts it.
+/// Records the start of a run, and starts it. A new agent session gets the first prompt before
+/// `prompt`.
 fn begin(
     store: &mut Store,
     runner: &dyn Runner,
     session: &session::Session,
+    task: &task::Task,
     why: &str,
     prompt: &str,
 ) -> Result<()> {
-    let resume = !session::runs(store, session.task)?.is_empty();
+    let resume = runner.has_session(session.task, &session.agent_session);
+    let prompt = if resume {
+        prompt.to_string()
+    } else {
+        format!("{}\n{prompt}", first_prompt(task))
+    };
     let run = session::start_run(store, ACTOR, session.task, why)?;
-    if let Err(err) = runner.start(&run, &session.agent_session, resume, prompt) {
+    if let Err(err) = runner.start(&run, &session.agent_session, resume, &prompt) {
         session::end_run(store, ACTOR, &run, None, &serde_json::Value::Null)?;
         return Err(err);
     }
     Ok(())
 }
 
-/// Ends a run: records its outputs, and pushes its commits.
+/// Ends a run: pushes its commits, and then records its outputs and its end. When the forge
+/// fails, the run stays open, and the next tick tries again.
 fn finish(
     store: &mut Store,
     forge: &dyn Forge,
@@ -338,10 +363,43 @@ fn finish(
     output: Output,
 ) -> Result<()> {
     let id = run.task;
+    let session = session::get(store, id)?.expect("a run has a session");
+    let task = task::show(store, id)?.task;
+    let pushed = forge.push(run, &branch(id))?;
+    let has_pr = match (&pushed, session.pr) {
+        (Some(pushed), None) => {
+            let body = format!(
+                "## Goal\n\nTask {id}: {}\n\n{}\n\n## Report of the builder\n\n{}\n",
+                task.title,
+                demote(&task.body),
+                demote(&output.report)
+            );
+            let pr = forge.open(&branch(id), &task.title, &body)?;
+            session::set(store, ACTOR, id, Field::Pr, &pr.to_string())?;
+            record(
+                store,
+                id,
+                "pr.opened",
+                json!({"pr": pr, "head": pushed.head}),
+            )?;
+            true
+        }
+        (Some(pushed), Some(pr)) if pushed.new => {
+            let head = &pushed.head;
+            forge.comment(
+                pr,
+                &format!("Report of the builder for {head}:\n\n{}", output.report),
+            )?;
+            record(store, id, "pr.pushed", json!({"pr": pr, "head": head}))?;
+            true
+        }
+        (_, pr) => pr.is_some(),
+    };
     session::end_run(store, ACTOR, run, exit, &output.usage)?;
     let actor = format!("builder/task-{id}");
+    let mut added = Vec::new();
     for new in &output.tasks {
-        task::add(store, &actor, &new.title, &new.body, Some(id))?;
+        added.push(task::add(store, &actor, &new.title, &new.body, Some(id))?.id);
     }
     if let Some(d) = &output.decision {
         decision::ask(
@@ -352,54 +410,38 @@ fn finish(
             &d.options,
             d.recommendation.as_deref(),
         )?;
-    }
-    let session = session::get(store, id)?.expect("a run has a session");
-    let task = task::show(store, id)?.task;
-    let pushed = forge.push(run, &branch(id))?;
-    match (pushed, session.pr) {
-        (Some(head), None) => {
-            let body = format!(
-                "## Goal\n\nTask {id}: {}\n\n{}\n\n## Report of the builder\n\n{}\n",
-                task.title,
-                demote(&task.body),
-                demote(&output.report)
-            );
-            let pr = forge.open(&branch(id), &task.title, &body)?;
-            session::set(store, ACTOR, id, Field::Pr, &pr.to_string())?;
-            record(store, id, "pr.opened", json!({"pr": pr, "head": head}))?;
-        }
-        (Some(head), Some(pr)) => {
-            forge.comment(
-                pr,
-                &format!("Report of the builder for {head}:\n\n{}", output.report),
-            )?;
-            record(store, id, "pr.pushed", json!({"pr": pr, "head": head}))?;
-        }
-        (None, None) if output.decision.is_none() => {
-            if output.tasks.is_empty() {
-                decision::ask(
-                    store,
-                    ACTOR,
-                    id,
-                    &format!(
-                        "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nHow does the builder continue?",
-                        output.report
-                    ),
-                    &stuck_options(id),
-                    None,
-                )?;
-            } else {
-                // The builder split the task into new tasks.
-                task::done(store, ACTOR, id)?;
-            }
-        }
-        (None, _) => {}
+    } else if !has_pr && added.is_empty() {
+        decision::ask(
+            store,
+            ACTOR,
+            id,
+            &format!(
+                "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nHow does the builder continue?",
+                output.report
+            ),
+            &stuck_options(id),
+            Some(GUIDE),
+        )?;
+    } else if !has_pr {
+        // Only the owner drops a task, so the owner decides whether the new tasks replace it.
+        let drop = drop_task(id);
+        decision::ask(
+            store,
+            ACTOR,
+            id,
+            &format!(
+                "The builder made no commits, and split task {id} into the tasks {added:?}. Its report:\n\n{}\n\nDo the new tasks replace task {id}?",
+                output.report
+            ),
+            &[drop.clone(), GUIDE.to_string()],
+            Some(&drop),
+        )?;
     }
     Ok(())
 }
 
 fn record(store: &mut Store, task: i64, kind: &str, data: serde_json::Value) -> Result<()> {
-    event::record_change(store, ACTOR, kind, &task::subject(task), &data)
+    store.change(|tx| event::record(tx, ACTOR, kind, &task::subject(task), &data))
 }
 
 /// Moves the headings of `text` down one level, so that they cannot end the goal section, which

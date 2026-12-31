@@ -9,8 +9,12 @@ use std::collections::HashMap;
 #[derive(Default)]
 struct FakeForge {
     prs: RefCell<HashMap<i64, gate::PullRequest>>,
-    /// The result of the next push for each task.
+    /// The head of the newest bundle of each task, which stays until a run makes a new one.
     pushes: RefCell<HashMap<i64, String>>,
+    /// The head of the branch of each task.
+    branches: RefCell<HashMap<i64, String>>,
+    /// The next open fails.
+    fail_open: std::cell::Cell<bool>,
     opened: RefCell<Vec<(String, String, String)>>,
     comments: RefCell<Vec<(i64, String)>>,
     updated: RefCell<Vec<i64>>,
@@ -26,10 +30,18 @@ impl Forge for FakeForge {
             pr
         }))
     }
-    fn push(&self, run: &Run, _branch: &str) -> Result<Option<String>> {
-        Ok(self.pushes.borrow_mut().remove(&run.task))
+    fn push(&self, run: &Run, _branch: &str) -> Result<Option<Pushed>> {
+        let Some(head) = self.pushes.borrow().get(&run.task).cloned() else {
+            return Ok(None);
+        };
+        let old = self.branches.borrow_mut().insert(run.task, head.clone());
+        let new = old.as_deref() != Some(head.as_str());
+        Ok(Some(Pushed { head, new }))
     }
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64> {
+        if self.fail_open.replace(false) {
+            anyhow::bail!("the forge failed");
+        }
         let mut opened = self.opened.borrow_mut();
         opened.push((branch.into(), title.into(), body.into()));
         Ok(100 + opened.len() as i64)
@@ -63,10 +75,15 @@ struct FakeRunner {
     started: RefCell<Vec<Started>>,
     /// The runs that ended, with their results.
     ended: RefCell<HashMap<i64, (Option<i64>, Output)>>,
+    /// The next start fails.
+    fail_start: std::cell::Cell<bool>,
 }
 
 impl Runner for FakeRunner {
     fn start(&self, run: &Run, _agent_session: &str, resume: bool, prompt: &str) -> Result<()> {
+        if self.fail_start.replace(false) {
+            anyhow::bail!("the sandbox failed");
+        }
         self.started.borrow_mut().push(Started {
             run: run.id,
             task: run.task,
@@ -76,10 +93,14 @@ impl Runner for FakeRunner {
         Ok(())
     }
     fn state(&self, run: &Run) -> Result<RunState> {
-        Ok(match self.ended.borrow_mut().remove(&run.id) {
-            Some((exit, output)) => RunState::Ended(exit, output),
+        // As in the sandbox, a run that ended stays ended.
+        Ok(match self.ended.borrow().get(&run.id) {
+            Some((exit, output)) => RunState::Ended(*exit, output.clone()),
             None => RunState::Running,
         })
+    }
+    fn has_session(&self, task: i64, _agent_session: &str) -> bool {
+        self.started.borrow().iter().any(|s| s.task == task)
     }
     fn new_session(&self) -> Result<String> {
         Ok("agent-session".into())
@@ -298,8 +319,48 @@ fn a_builder_that_only_adds_tasks_splits_its_task() {
         serde_json::from_str(r#"{"tasks": [{"title": "Two"}, {"title": "Three"}]}"#).unwrap();
     fab.end(task, None, output);
     fab.tick();
-    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "done");
-    assert_eq!(fab.open_decisions().len(), 0);
+    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "open");
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "only the owner drops the task");
+    assert_eq!(
+        open[0].recommendation.as_deref(),
+        Some(drop_task(task).as_str())
+    );
+}
+
+#[test]
+fn a_forge_failure_leaves_the_run_open_and_the_next_tick_tries_again() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, Some("h1"), Fab::report("Done."));
+    fab.forge.fail_open.set(true);
+    let settings = Settings { slots: fab.slots };
+    assert!(tick(&mut fab.store, &fab.forge, &fab.runner, &settings).is_err());
+    assert_eq!(session::open_runs(&fab.store).unwrap().len(), 1);
+    fab.tick();
+    assert_eq!(fab.forge.opened.borrow().len(), 1);
+    assert!(session::open_runs(&fab.store).unwrap().is_empty());
+    assert!(fab.open_decisions().is_empty());
+}
+
+#[test]
+fn a_failed_start_goes_to_the_owner() {
+    let mut fab = Fab::new();
+    fab.add("One");
+    fab.runner.fail_start.set(true);
+    let settings = Settings { slots: fab.slots };
+    assert!(tick(&mut fab.store, &fab.forge, &fab.runner, &settings).is_err());
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "the task does not wait without a decision");
+    fab.answer_last("Try again.");
+    fab.tick();
+    assert_eq!(fab.starts(), 1, "the failed start did not start");
+    let started = fab.runner.started.borrow();
+    assert!(!started[0].resume, "the agent session is new");
+    assert!(started[0].prompt.contains("You are the builder"));
+    assert!(started[0].prompt.contains("Try again."));
 }
 
 #[test]

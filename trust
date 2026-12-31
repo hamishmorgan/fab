@@ -25,5 +25,9 @@ src/decision.rs          protected
 src/store.rs             protected
 src/main.rs              protected
 src/layout.rs            protected
+Cargo.toml               protected
+Cargo.lock               protected
+build.rs                 protected
+.cargo/*                 protected
 flake.nix                protected
 flake.lock               protected

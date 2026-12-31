@@ -3,7 +3,7 @@
 use crate::gate::{self, Mergeable, Outcome, Step};
 use crate::layout::Layout;
 use crate::session::Run;
-use crate::tick::Forge;
+use crate::tick::{Forge, Pushed};
 use crate::trust::Record;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -84,20 +84,14 @@ impl Forge for GitHub {
             "state,isDraft,mergeable,statusCheckRollup,headRefOid,commits",
         )?;
         let head = pr["headRefOid"].as_str().unwrap_or_default().to_string();
-        let checks = pr["statusCheckRollup"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let check = checks_run(&pr);
+        let check = rollup(&pr, "CheckRun", "name", "Checks");
         let checks_outcome = match check {
             None => Outcome::None,
             Some(c) if c["status"] != "COMPLETED" => Outcome::Pending,
             Some(c) if c["conclusion"] == "SUCCESS" => Outcome::Success,
             Some(_) => Outcome::Failure,
         };
-        let review = checks
-            .iter()
-            .rfind(|c| c["__typename"] == "StatusContext" && c["context"] == "Review");
+        let review = rollup(&pr, "StatusContext", "context", "Review");
         let review_outcome = match review.map(|c| c["state"].as_str().unwrap_or_default()) {
             None => Outcome::None,
             Some("SUCCESS") => Outcome::Success,
@@ -154,7 +148,7 @@ impl Forge for GitHub {
         })
     }
 
-    fn push(&self, run: &Run, branch: &str) -> Result<Option<String>> {
+    fn push(&self, run: &Run, branch: &str) -> Result<Option<Pushed>> {
         let bundle = self.layout.out(run.task, run.id).join("change.bundle");
         if !bundle.exists() {
             return Ok(None);
@@ -179,7 +173,7 @@ impl Forge for GitHub {
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
         if old == head {
-            return Ok(None);
+            return Ok(Some(Pushed { head, new: false }));
         }
         git(
             &mirror,
@@ -192,7 +186,7 @@ impl Forge for GitHub {
             ],
         )?;
         git(&mirror, &["update-ref", &reference, &head])?;
-        Ok(Some(head))
+        Ok(Some(Pushed { head, new: true }))
     }
 
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64> {
@@ -264,7 +258,7 @@ impl Forge for GitHub {
         match step {
             Step::FixChecks => {
                 let pr = self.view(number, "statusCheckRollup")?;
-                let url = checks_run(&pr)
+                let url = rollup(&pr, "CheckRun", "name", "Checks")
                     .and_then(|c| c["detailsUrl"].as_str())
                     .unwrap_or_default()
                     .to_string();
@@ -332,12 +326,13 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// The newest run of the workflow `Checks` in a pull request that has `statusCheckRollup`.
-fn checks_run(pr: &Value) -> Option<&Value> {
+/// The newest entry of a type in the `statusCheckRollup` of a pull request, whose field `key` is
+/// `name`: a run of a workflow, or a commit status.
+fn rollup<'a>(pr: &'a Value, typename: &str, key: &str, name: &str) -> Option<&'a Value> {
     pr["statusCheckRollup"]
         .as_array()?
         .iter()
-        .rfind(|c| c["__typename"] == "CheckRun" && c["name"] == "Checks")
+        .rfind(|c| c["__typename"] == typename && c[key] == name)
 }
 
 /// The seconds since 1970 of a UTC time such as `2026-12-30T16:42:02Z`.

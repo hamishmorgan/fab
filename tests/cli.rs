@@ -256,6 +256,7 @@ fn several_processes_can_write_at_the_same_time() {
             Command::new(env!("CARGO_BIN_EXE_fab"))
                 .args(["task", "add", "--title", &format!("Task {i}")])
                 .env("FAB_HOME", fab.home.path())
+                .env("FAB_ACTOR", "tester")
                 .env_remove("FAB_STORE")
                 .spawn()
                 .unwrap()
@@ -280,4 +281,23 @@ fn a_read_does_not_wait_for_a_writer() {
         start.elapsed() < std::time::Duration::from_secs(2),
         "the read waited for the writer"
     );
+}
+
+#[test]
+fn a_change_without_an_actor_is_an_error() {
+    let fab = Fab::new();
+    let out = Command::new(env!("CARGO_BIN_EXE_fab"))
+        .args(["task", "add", "--title", "One"])
+        .env("FAB_HOME", fab.home.path())
+        .env_remove("FAB_ACTOR")
+        .env_remove("FAB_STORE")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("needs an actor")
+    );
+    assert_eq!(fab.ok(&["task", "list"]), serde_json::json!([]));
 }

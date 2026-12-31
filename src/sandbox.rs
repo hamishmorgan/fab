@@ -46,6 +46,18 @@ impl Runner for Sandbox {
             .to_string())
     }
 
+    /// The agent keeps the transcript of a session in a file `<id>.jsonl` in a directory of
+    /// `projects` in its configuration directory.
+    fn has_session(&self, task: i64, agent_session: &str) -> bool {
+        let projects = self.layout.agent_home(task).join(".claude/projects");
+        let name = format!("{agent_session}.jsonl");
+        std::fs::read_dir(projects)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|project| project.path().join(&name).is_file())
+    }
+
     fn start(&self, run: &Run, agent_session: &str, resume: bool, prompt: &str) -> Result<()> {
         let clone = self.layout.checkout(run.task);
         let home = self.layout.agent_home(run.task);

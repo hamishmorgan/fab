@@ -64,14 +64,3 @@ fn from_row(row: &Row) -> rusqlite::Result<Event> {
         data: serde_json::from_str(&data).unwrap_or(Value::String(data)),
     })
 }
-
-/// Records an event that describes no change to the store, for example a change on the forge.
-pub(crate) fn record_change(
-    store: &mut Store,
-    actor: &str,
-    kind: &str,
-    subject: &str,
-    data: &Value,
-) -> Result<()> {
-    store.change(|tx| record(tx, actor, kind, subject, data))
-}
