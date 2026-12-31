@@ -10,8 +10,8 @@ The host needs nix, `gh`, `claude`, and user namespaces for bubblewrap. The tick
 2. Make a token for the builder with `claude setup-token`. Put it in `~/.config/fab/env` as the line `FAB_OAUTH_TOKEN=<token>`, and make the file private with `chmod 600`.
 3. Make a GitHub account for the fab. As the owner, invite it as a collaborator on the repository with the role Write, not Admin. As the account of the fab, accept the invitation.
 4. As the account of the fab, make a classic personal access token with the scopes `public_repo` and `workflow`. Put it in `~/.config/fab/gh.env` as the line `GH_TOKEN=<token>`, and make the file private with `chmod 600`.
-5. Run `gh auth setup-git`, so that `git push` gets its credentials from `gh`. `gh` uses `GH_TOKEN` before its own login, so the tick acts as the account of the fab.
-6. Start the loop as a user service. The service gets `GH_TOKEN` from the file:
+5. Make `git` get its credentials for GitHub from `gh`: `git config --global credential.https://github.com.helper '!gh auth git-credential'`. `gh` uses `GH_TOKEN` before its own login. The command needs no login, unlike `gh auth setup-git`.
+6. Start the loop as a user service:
 
    ```sh
    systemd-run --user --unit fab --working-directory ~/.local/share/fab/repo \
