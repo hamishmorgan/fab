@@ -227,7 +227,7 @@ echo $? > "$RUN/exit"
                 .ok()
                 .and_then(|exit| exit.trim().parse().ok())
         };
-        let ended = |exit| Ok(RunState::Ended(exit, output(&dir, &out, &self.token)));
+        let ended = |exit| Ok(RunState::Ended(exit, output(&dir, &out, &self.token, exit)));
         if let Some(exit) = exit() {
             return ended(Some(exit));
         }
@@ -291,21 +291,23 @@ pub fn which(program: &str) -> Result<PathBuf> {
         .with_context(|| format!("cannot find the real path of {program}"))
 }
 
+/// The number of lines at the end of agent.err that the report of a run with no report gives.
+const ERR_LINES: usize = 20;
+
 /// What a run left: the final message of the agent, and the files in its output directory. A
 /// file that is not valid goes into the report, so that the owner sees it.
-fn output(dir: &Path, out: &Path, token: &str) -> Output {
+fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
     let mut output = Output::default();
     // The agent has the token in its environment. The text of the builder goes to the forge, so
     // the token goes out of it. A token has only characters that JSON does not escape.
-    let read = |path: PathBuf| {
-        std::fs::read_to_string(path).map(|text| {
-            if token.is_empty() {
-                text
-            } else {
-                text.replace(token, "[the token of the agent]")
-            }
-        })
+    let redact = |text: String| {
+        if token.is_empty() {
+            text
+        } else {
+            text.replace(token, "[the token of the agent]")
+        }
     };
+    let read = |path: PathBuf| std::fs::read_to_string(path).map(redact);
     if let Ok(transcript) = read(dir.join("transcript.jsonl")) {
         let result = transcript
             .lines()
@@ -321,7 +323,31 @@ fn output(dir: &Path, out: &Path, token: &str) -> Output {
         }
     }
     if output.report.is_empty() {
-        output.report = "The agent gave no report.".to_string();
+        // The cause, for example a failure of bwrap or of the start of the agent, is in agent.err.
+        let status = match exit {
+            Some(exit) => format!("The exit status is {exit}."),
+            None => "The run has no exit status.".to_string(),
+        };
+        let err = std::fs::read(dir.join("agent.err"))
+            .map(|bytes| redact(String::from_utf8_lossy(&bytes).into_owned()));
+        let err = match &err {
+            Err(_) => Err("The run has no file agent.err."),
+            Ok(text) if text.trim().is_empty() => Err("The file agent.err is empty."),
+            Ok(text) => Ok(text.trim_end().lines().collect::<Vec<_>>()),
+        };
+        output.report = match err {
+            Err(note) => format!("The agent gave no report. {status} {note}"),
+            // An indented block, not a fence: a line of agent.err cannot end it, and `demote`
+            // in the tick does not change its lines.
+            Ok(lines) => format!(
+                "The agent gave no report. {status} The last lines of agent.err:\n\n{}",
+                lines[lines.len().saturating_sub(ERR_LINES)..]
+                    .iter()
+                    .map(|line| format!("    {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+        };
     }
     if let Ok(text) = read(out.join("tasks.json")) {
         match serde_json::from_str(&text) {
@@ -370,7 +396,7 @@ mod tests {
         .unwrap();
         std::fs::write(out.join("tasks.json"), r#"[{"title": "Two"}]"#).unwrap();
         std::fs::write(out.join("decision.json"), "{not json").unwrap();
-        let output = output(dir.path(), &out, "TOKEN-VALUE");
+        let output = output(dir.path(), &out, "TOKEN-VALUE", Some(0));
         assert!(output.report.starts_with("Done."));
         assert!(output.report.contains("decision.json is not valid"));
         assert_eq!(output.tasks.len(), 1);
@@ -405,7 +431,7 @@ mod tests {
             r#"[{"title": "TOKEN-VALUE", "body": "x TOKEN-VALUE"}]"#,
         )
         .unwrap();
-        let output = output(dir.path(), &out, "TOKEN-VALUE");
+        let output = output(dir.path(), &out, "TOKEN-VALUE", Some(0));
         assert_eq!(output.report, "The token is [the token of the agent].");
         assert_eq!(output.tasks[0].title, "[the token of the agent]");
         assert!(!output.tasks[0].body.contains("TOKEN-VALUE"));
@@ -453,8 +479,49 @@ mod tests {
     #[test]
     fn a_run_with_no_transcript_has_a_report_that_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let output = output(dir.path(), &dir.path().join("out"), "TOKEN-VALUE");
-        assert_eq!(output.report, "The agent gave no report.");
+        let output = output(dir.path(), &dir.path().join("out"), "TOKEN-VALUE", None);
+        assert_eq!(
+            output.report,
+            "The agent gave no report. The run has no exit status. The run has no file agent.err."
+        );
+    }
+
+    #[test]
+    fn a_run_with_a_blank_agent_err_has_a_report_that_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("agent.err"), "\n  \n").unwrap();
+        let output = output(dir.path(), &dir.path().join("out"), "TOKEN-VALUE", Some(1));
+        assert_eq!(
+            output.report,
+            "The agent gave no report. The exit status is 1. The file agent.err is empty."
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_report_gives_its_exit_status_and_the_end_of_agent_err() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lines: Vec<String> = (1..=30).map(|n| format!("line {n} TOKEN-VALUE")).collect();
+        lines.extend(["```".to_string(), "# heading".to_string()]);
+        lines.extend(std::iter::repeat_n(String::new(), 25));
+        std::fs::write(dir.path().join("agent.err"), lines.join("\n")).unwrap();
+        let output = output(dir.path(), &dir.path().join("out"), "TOKEN-VALUE", Some(1));
+        assert!(
+            output.report.starts_with(
+                "The agent gave no report. The exit status is 1. The last lines of agent.err:\
+                 \n\n    line 13 [the token of the agent]\n"
+            ),
+            "{}",
+            output.report
+        );
+        assert!(
+            output
+                .report
+                .ends_with("line 30 [the token of the agent]\n    ```\n    # heading"),
+            "{}",
+            output.report
+        );
+        assert!(!output.report.contains("line 12 "));
+        assert!(!output.report.contains("TOKEN-VALUE"));
     }
 }
 
@@ -575,6 +642,23 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
         assert_eq!(
             String::from_utf8_lossy(&author.stdout).trim(),
             "a-bot <1+a-bot@users.noreply.github.com>"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn a_run_with_no_report_gives_the_end_of_agent_err() {
+        let fail =
+            "#!/usr/bin/env bash\necho \"cannot start: $CLAUDE_CODE_OAUTH_TOKEN\" >&2\nexit 3\n";
+        let (_root, sandbox, _seed) = setup(fail);
+        let run = run(1);
+        sandbox.start(&run, "an-id", false, "Do it.").unwrap();
+        let (exit, output) = wait(&sandbox, &run);
+        assert_eq!(exit, Some(3));
+        assert_eq!(
+            output.report,
+            "The agent gave no report. The exit status is 3. The last lines of agent.err:\n\n\
+             \x20   cannot start: [the token of the agent]"
         );
     }
 
