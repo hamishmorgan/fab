@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use fab::github::GitHub;
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
-use fab::{Store, decision, event, task, tick};
+use fab::{Store, decision, event, routine, task, tick};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -31,6 +31,10 @@ enum Command {
     /// Ask, list, and answer decisions.
     #[command(subcommand)]
     Decision(DecisionCommand),
+    /// Add, list, show, stop, and start routines: tasks that the tick adds on a schedule or on an
+    /// event.
+    #[command(subcommand)]
+    Routine(RoutineCommand),
     /// List events, oldest first.
     Events {
         /// Only events about this record, for example task/1.
@@ -40,7 +44,8 @@ enum Command {
         #[arg(long)]
         after: Option<i64>,
     },
-    /// Run one tick: end the runs that finished, and take the next step for each open task.
+    /// Run one tick: end the runs that finished, fire the routines that are due, and take the next
+    /// step for each open task.
     /// Prints the events of the tick.
     #[command(
         after_help = "The builders need the token of the agent in FAB_OAUTH_TOKEN, or in the line FAB_OAUTH_TOKEN= of ~/.config/fab/env."
@@ -100,6 +105,34 @@ enum TaskCommand {
     Show { id: i64 },
     /// Mark an open task as done.
     Done { id: i64 },
+}
+
+#[derive(Subcommand)]
+enum RoutineCommand {
+    /// Add an active routine. Give one trigger: --every or --event.
+    Add {
+        /// The title of each task that the routine adds.
+        #[arg(long)]
+        title: String,
+        /// The body of each task that the routine adds.
+        #[arg(long, default_value = "")]
+        body: String,
+        /// A schedule: fire every this interval, such as 30m, 6h, or 1d. A new schedule fires
+        /// in the next tick.
+        #[arg(long, value_parser = routine::parse_every, required_unless_present = "event", conflicts_with = "event")]
+        every: Option<u64>,
+        /// An event trigger: fire once for each new event of this kind, for example pr.merged.
+        #[arg(long)]
+        event: Option<String>,
+    },
+    /// List the routines, oldest first.
+    List,
+    /// Show a routine and the tasks that it added.
+    Show { id: i64 },
+    /// Stop an active routine: it does not fire until it starts again.
+    Stop { id: i64 },
+    /// Start a stopped routine again. An event trigger skips the events from while it was stopped.
+    Start { id: i64 },
 }
 
 #[derive(Subcommand)]
@@ -187,6 +220,31 @@ fn run(cli: Cli) -> Result<()> {
             DecisionCommand::Answer { id, answer } => {
                 print(&decision::answer(&mut store, actor()?, id, &answer)?)
             }
+        },
+        Command::Routine(command) => match command {
+            RoutineCommand::Add {
+                title,
+                body,
+                every,
+                event,
+            } => {
+                let trigger = match (every, event) {
+                    (Some(seconds), _) => routine::Trigger::Every(seconds),
+                    (None, Some(kind)) => routine::Trigger::Event(kind),
+                    (None, None) => unreachable!("clap requires --every or --event"),
+                };
+                print(&routine::add(
+                    &mut store,
+                    actor()?,
+                    &title,
+                    &body,
+                    &trigger,
+                )?)
+            }
+            RoutineCommand::List => print(&routine::list(&store)?),
+            RoutineCommand::Show { id } => print(&routine::show(&store, id)?),
+            RoutineCommand::Stop { id } => print(&routine::stop(&mut store, actor()?, id)?),
+            RoutineCommand::Start { id } => print(&routine::start(&mut store, actor()?, id)?),
         },
         Command::Events { subject, after } => print(&event::list(
             &store,

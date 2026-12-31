@@ -1,6 +1,6 @@
-//! The tick: one pass of the fab. It ends the runs that finished, and then takes the next
-//! step for each open task. A tick is safe to repeat: each step depends only on the store and on
-//! the state of the forge.
+//! The tick: one pass of the fab. It ends the runs that finished, fires the routines that are due,
+//! and then takes the next step for each open task. A tick is safe to repeat: each step depends
+//! only on the store, on the state of the forge, and on the time of the tick.
 //!
 //! The builder of a task is one agent session in a sandbox with no credentials. It commits, and
 //! stops. The tick pushes its commits to the branch of the task, opens the pull request, and
@@ -9,7 +9,7 @@
 
 use crate::gate::{self, Step};
 use crate::session::{self, Field, Run};
-use crate::{Store, decision, event, task};
+use crate::{Store, decision, event, routine, task};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -118,6 +118,8 @@ pub fn tick(
             failed(store, run.task, Some(&run), &err)?;
         }
     }
+    // Before the runs start, so that a task from a routine can start in this tick.
+    routine::fire(store, settings.now)?;
     let running: Vec<i64> = session::open_runs(store)?.iter().map(|r| r.task).collect();
     let mut busy = running.len();
     // The usage limit is for the whole subscription, so no task starts a run until it resets.
