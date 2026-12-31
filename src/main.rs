@@ -42,6 +42,9 @@ enum Command {
     },
     /// Run one tick: end the runs that finished, and take the next step for each open task.
     /// Prints the events of the tick.
+    #[command(
+        after_help = "The builders need the token of the agent in FAB_OAUTH_TOKEN, or in the line FAB_OAUTH_TOKEN= of ~/.config/fab/env."
+    )]
     Tick {
         /// The repository on GitHub, as owner/name.
         #[arg(long, env = "FAB_REPO")]
