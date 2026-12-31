@@ -1,0 +1,117 @@
+//! Tests of the command `fab ui`, run as a separate process against a store in a temporary
+//! directory.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+
+/// `fab` with a fab home, the actor `tester`, and a token.
+fn fab(home: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fab"));
+    command
+        .env("FAB_HOME", home)
+        .env("FAB_ACTOR", "tester")
+        .env("FAB_OAUTH_TOKEN", "TOKEN-VALUE")
+        .env("FAB_REPO", "an-owner/a-repo")
+        .env_remove("FAB_STORE")
+        .env_remove("FAB_UI_ADDR");
+    command
+}
+
+/// Kills the server at the end of a test, also when the test fails.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Sends a request to the server at `addr`, and gives the whole response.
+fn request(addr: &str, request: &str) -> String {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+#[test]
+fn the_ui_serves_the_pages_of_the_store_on_the_loopback_address() {
+    let home = tempfile::tempdir().unwrap();
+    let added = fab(home.path())
+        .args(["task", "add", "--title", "A <task>"])
+        .output()
+        .unwrap();
+    assert!(added.status.success());
+    let mut child = fab(home.path())
+        .args(["ui", "--addr", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let _server = Server(child);
+    // The command prints one JSON object, and then serves.
+    let mut printed = String::new();
+    let mut stdout = BufReader::new(stdout);
+    while !printed.ends_with("}\n") {
+        assert!(stdout.read_line(&mut printed).unwrap() > 0, "{printed}");
+    }
+    let started: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    let url = started["url"].as_str().unwrap();
+    let addr = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.strip_suffix('/'))
+        .unwrap_or_else(|| panic!("{url}"));
+    assert!(addr.starts_with("127.0.0.1:"), "{addr}");
+
+    let page = request(
+        addr,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("text/html; charset=utf-8"), "{page}");
+    assert!(page.contains("A &lt;task&gt;"), "{page}");
+    let post = request(
+        addr,
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(post.starts_with("HTTP/1.1 405"), "{post}");
+    // Through an SSH tunnel, the port of the host name can be another port.
+    let tunnel = request(
+        addr,
+        "GET / HTTP/1.1\r\nHost: localhost:8000\r\nConnection: close\r\n\r\n",
+    );
+    assert!(tunnel.starts_with("HTTP/1.1 200"), "{tunnel}");
+    // A web page of another site that resolves to this address cannot read the UI.
+    let rebound = request(
+        addr,
+        "GET / HTTP/1.1\r\nHost: example.com:7070\r\nConnection: close\r\n\r\n",
+    );
+    assert!(rebound.starts_with("HTTP/1.1 403"), "{rebound}");
+}
+
+#[test]
+fn the_ui_does_not_listen_on_an_address_that_is_not_loopback() {
+    let home = tempfile::tempdir().unwrap();
+    fab(home.path()).args(["task", "list"]).output().unwrap();
+    let out = fab(home.path())
+        .args(["ui", "--addr", "0.0.0.0:0"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("loopback"), "{err}");
+}
+
+#[test]
+fn the_ui_does_not_make_a_store() {
+    let home = tempfile::tempdir().unwrap();
+    let out = fab(home.path())
+        .args(["ui", "--addr", "127.0.0.1:0"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!home.path().join("store.db").exists());
+}

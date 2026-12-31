@@ -10,6 +10,7 @@ mod html;
 mod overview;
 mod parts;
 mod run;
+mod server;
 mod task;
 mod transcript;
 
@@ -18,6 +19,8 @@ use crate::layout::Layout;
 use anyhow::Result;
 use html::Html;
 use std::path::PathBuf;
+
+pub use server::serve;
 
 /// What the UI reads.
 pub struct Ui {
