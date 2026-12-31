@@ -404,3 +404,32 @@ fn the_pages_show_no_token() {
         );
     }
 }
+
+#[test]
+fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
+    let mut f = fixture();
+    let first = f.task("First task", "", None);
+    let done = f.task("Done task", "", None);
+    task::done(&mut f.store, "tester", done).unwrap();
+    let id = task::add(
+        &mut f.store,
+        "tester",
+        "Waiting task",
+        "",
+        None,
+        &[first, done],
+    )
+    .unwrap()
+    .id;
+    let page = f.page("/");
+    let waiting = &page[at(&page, "Waiting task")..];
+    at(waiting, "waits for");
+    at(waiting, &format!("href=\"/tasks/{first}\""));
+    let page = f.page(&format!("/tasks/{id}"));
+    at(&page, "waits for");
+    let waits = &page[at(&page, "<h2>Waits for</h2>")..];
+    at(waits, &format!("href=\"/tasks/{first}\""));
+    at(waits, &format!("href=\"/tasks/{done}\""));
+    let page = f.page(&format!("/tasks/{first}"));
+    at(&page, &format!("href=\"/tasks/{id}\""));
+}

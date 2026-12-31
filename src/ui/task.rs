@@ -1,5 +1,5 @@
-//! The page of a task: its body, its routine, its parent and subtasks, its decisions, its session,
-//! its pull request, and its runs.
+//! The page of a task: its body, its routine, its parent and subtasks, the tasks that it waits for
+//! and that wait for it, its decisions, its session, its pull request, and its runs.
 
 use super::html::Html;
 use super::{Ui, parts};
@@ -14,7 +14,13 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
     };
     let mut html = Html::new(&ui.token);
     html.raw("<p>")
-        .text(&format!("State: {}. Added at {}. ", t.state, t.created_at))
+        .text(&format!("State: {}. ", t.state))
+        .text(if t.waiting {
+            "The task waits for tasks that are open, so the tick takes no step for it. "
+        } else {
+            ""
+        })
+        .text(&format!("Added at {}. ", t.created_at))
         .link(&format!("/events?subject=task/{id}"), "Events")
         .raw("</p>\n<div class=\"text\">")
         .text(&t.body)
@@ -36,15 +42,11 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
         html.raw("</p>\n");
     }
     let children: Vec<_> = tasks.iter().filter(|c| c.parent == Some(id)).collect();
-    if !children.is_empty() {
-        html.raw("<h2>Subtasks</h2>\n<ul>");
-        for c in children {
-            html.raw("<li>");
-            parts::task_link(&mut html, c.id, &c.title);
-            html.text(&format!(" ({})", c.state)).raw("</li>");
-        }
-        html.raw("</ul>\n");
-    }
+    list(&mut html, "Subtasks", &children);
+    let after: Vec<_> = tasks.iter().filter(|a| t.after.contains(&a.id)).collect();
+    list(&mut html, "Waits for", &after);
+    let waiters: Vec<_> = tasks.iter().filter(|w| w.after.contains(&id)).collect();
+    list(&mut html, "Waited for by", &waiters);
 
     html.raw("<h2>Decisions</h2>\n");
     let decisions = decision::for_task(store, id)?;
@@ -97,4 +99,18 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
     }
     html.raw("</table>\n");
     Ok(Some(html.page(&format!("Task {id}: {}", t.title))))
+}
+
+/// A section with a list of tasks and their states, unless the list is empty.
+fn list(html: &mut Html, heading: &str, tasks: &[&task::Task]) {
+    if tasks.is_empty() {
+        return;
+    }
+    html.raw("<h2>").text(heading).raw("</h2>\n<ul>");
+    for t in tasks {
+        html.raw("<li>");
+        parts::task_link(html, t.id, &t.title);
+        html.text(&format!(" ({})", t.state)).raw("</li>");
+    }
+    html.raw("</ul>\n");
 }

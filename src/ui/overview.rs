@@ -1,5 +1,5 @@
 //! The overview: the open decisions, which block work, the running runs, the open tasks as a tree
-//! of parents and subtasks, and the newest events.
+//! of parents and subtasks, with what each waiting task waits for, and the newest events.
 
 use super::html::Html;
 use super::{Ui, parts};
@@ -78,6 +78,21 @@ fn tree(html: &mut Html, tasks: &[Task], level: &[&Task]) {
     for t in level {
         html.raw("<li>");
         parts::task_link(html, t.id, &t.title);
+        if t.waiting {
+            // `tasks` has only the open tasks, so these are the tasks that block `t`.
+            html.raw(" (waits for ");
+            let open = t
+                .after
+                .iter()
+                .filter_map(|a| tasks.iter().find(|o| o.id == *a));
+            for (i, o) in open.enumerate() {
+                if i > 0 {
+                    html.raw(", ");
+                }
+                parts::task_link(html, o.id, &o.title);
+            }
+            html.raw(")");
+        }
         let children: Vec<&Task> = tasks.iter().filter(|c| c.parent == Some(t.id)).collect();
         tree(html, tasks, &children);
         html.raw("</li>");
