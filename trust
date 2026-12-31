@@ -13,7 +13,10 @@ checks/test-trust.sh     protected
 review/*                 protected
 factory/gate.sh          protected
 factory/trust.sh         protected
-src/gate.rs              protected
-src/trust.rs             protected
+src/*                    protected
+Cargo.toml               protected
+Cargo.lock               protected
+build.rs                 protected
+.cargo/*                 protected
 flake.nix                protected
 flake.lock               protected

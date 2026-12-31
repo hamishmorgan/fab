@@ -1,0 +1,760 @@
+//! Tests of the tick, with a fake forge and a fake runner.
+
+use super::*;
+use crate::gate::{Mergeable, Outcome};
+use crate::trust::Level;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+#[derive(Default)]
+struct FakeForge {
+    prs: RefCell<HashMap<i64, gate::PullRequest>>,
+    /// The head of the newest bundle of each task, which stays until a run makes a new one.
+    pushes: RefCell<HashMap<i64, String>>,
+    /// The next open fails.
+    fail_open: std::cell::Cell<bool>,
+    /// The next comment fails.
+    fail_comment: std::cell::Cell<bool>,
+    opened: RefCell<Vec<(String, String, String)>>,
+    comments: RefCell<Vec<(i64, String)>>,
+    updated: RefCell<Vec<i64>>,
+    merged: RefCell<Vec<(i64, String)>>,
+    review_requests: RefCell<Vec<i64>>,
+    /// Each read of a pull request fails.
+    break_pull_request: std::cell::Cell<bool>,
+    /// GitHub refuses each review request, as for a pull request of the owner.
+    refuse_reviews: std::cell::Cell<bool>,
+}
+
+impl Forge for FakeForge {
+    fn pull_request(&self, number: i64) -> Result<gate::PullRequest> {
+        if self.break_pull_request.get() {
+            anyhow::bail!("the forge cannot read the pull request");
+        }
+        // A pull request that the test did not set waits for its checks.
+        Ok(self.prs.borrow().get(&number).cloned().unwrap_or_else(|| {
+            let mut pr = clean("new");
+            pr.checks = Outcome::Pending;
+            pr
+        }))
+    }
+    fn push(&self, run: &Run, _branch: &str) -> Result<Option<String>> {
+        Ok(self.pushes.borrow().get(&run.task).cloned())
+    }
+    fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64> {
+        if self.fail_open.replace(false) {
+            anyhow::bail!("the forge failed");
+        }
+        let mut opened = self.opened.borrow_mut();
+        opened.push((branch.into(), title.into(), body.into()));
+        Ok(100 + opened.len() as i64)
+    }
+    fn comment(&self, number: i64, body: &str) -> Result<()> {
+        if self.fail_comment.replace(false) {
+            anyhow::bail!("the forge failed");
+        }
+        self.comments.borrow_mut().push((number, body.into()));
+        Ok(())
+    }
+    fn update(&self, number: i64) -> Result<()> {
+        self.updated.borrow_mut().push(number);
+        Ok(())
+    }
+    fn request_review(&self, number: i64) -> Result<()> {
+        self.review_requests.borrow_mut().push(number);
+        if self.refuse_reviews.get() {
+            anyhow::bail!("an account cannot review its own pull request");
+        }
+        Ok(())
+    }
+    fn merge(&self, number: i64, head: &str) -> Result<()> {
+        self.merged.borrow_mut().push((number, head.into()));
+        Ok(())
+    }
+    fn feedback(&self, number: i64, step: &Step) -> Result<String> {
+        Ok(format!("feedback for #{number}: {step:?}"))
+    }
+}
+
+struct Started {
+    run: i64,
+    task: i64,
+    resume: bool,
+    prompt: String,
+}
+
+#[derive(Default)]
+struct FakeRunner {
+    started: RefCell<Vec<Started>>,
+    /// The runs that ended, with their results.
+    ended: RefCell<HashMap<i64, (Option<i64>, Output)>>,
+    /// The next start fails.
+    fail_start: std::cell::Cell<bool>,
+    /// Each start fails.
+    break_start: std::cell::Cell<bool>,
+}
+
+impl Runner for FakeRunner {
+    fn start(&self, run: &Run, _agent_session: &str, resume: bool, prompt: &str) -> Result<()> {
+        if self.fail_start.replace(false) {
+            anyhow::bail!("the sandbox failed");
+        }
+        if self.break_start.get() {
+            anyhow::bail!("the sandbox is broken");
+        }
+        self.started.borrow_mut().push(Started {
+            run: run.id,
+            task: run.task,
+            resume,
+            prompt: prompt.into(),
+        });
+        Ok(())
+    }
+    fn state(&self, run: &Run) -> Result<RunState> {
+        // As in the sandbox, a run that ended stays ended.
+        Ok(match self.ended.borrow().get(&run.id) {
+            Some((exit, output)) => RunState::Ended(*exit, output.clone()),
+            None => RunState::Running,
+        })
+    }
+    fn has_session(&self, task: i64, _agent_session: &str) -> bool {
+        self.started.borrow().iter().any(|s| s.task == task)
+    }
+    fn new_session(&self) -> Result<String> {
+        Ok("agent-session".into())
+    }
+}
+
+struct Fab {
+    _dir: tempfile::TempDir,
+    store: Store,
+    forge: FakeForge,
+    runner: FakeRunner,
+    slots: usize,
+}
+
+impl Fab {
+    fn new() -> Fab {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("store.db")).unwrap();
+        Fab {
+            _dir: dir,
+            store,
+            forge: FakeForge::default(),
+            runner: FakeRunner::default(),
+            slots: 2,
+        }
+    }
+
+    fn add(&mut self, title: &str) -> i64 {
+        task::add(&mut self.store, "owner", title, "The body.", None)
+            .unwrap()
+            .id
+    }
+
+    fn tick(&mut self) {
+        tick(
+            &mut self.store,
+            &self.forge,
+            &self.runner,
+            &Settings { slots: self.slots },
+        )
+        .unwrap();
+    }
+
+    /// Ends the newest run of `task`, with `push` as the head that its commits make.
+    fn end(&self, task: i64, push: Option<&str>, output: Output) {
+        let run = self
+            .runner
+            .started
+            .borrow()
+            .iter()
+            .rev()
+            .find(|s| s.task == task)
+            .unwrap()
+            .run;
+        if let Some(head) = push {
+            self.forge.pushes.borrow_mut().insert(task, head.into());
+        }
+        self.runner
+            .ended
+            .borrow_mut()
+            .insert(run, (Some(0), output));
+    }
+
+    fn report(text: &str) -> Output {
+        Output {
+            report: text.into(),
+            ..Output::default()
+        }
+    }
+
+    /// The number of errors that the tick recorded.
+    fn failures(&self) -> usize {
+        let all = crate::event::Filter {
+            subject: None,
+            after: None,
+        };
+        crate::event::list(&self.store, &all)
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "tick.failed")
+            .count()
+    }
+
+    fn starts(&self) -> usize {
+        self.runner.started.borrow().len()
+    }
+
+    fn last_prompt(&self) -> String {
+        self.runner.started.borrow().last().unwrap().prompt.clone()
+    }
+
+    fn open_decisions(&self) -> Vec<decision::Decision> {
+        decision::list(&self.store, false).unwrap()
+    }
+
+    fn answer_last(&mut self, answer: &str) {
+        let id = self.open_decisions().last().unwrap().id;
+        decision::answer(&mut self.store, "owner", id, answer).unwrap();
+    }
+
+    /// Gives task 1 a pull request in the state that `change` makes from a clean one.
+    fn with_pr(&mut self, change: impl FnOnce(&mut gate::PullRequest)) -> i64 {
+        let task = self.add("One");
+        self.tick();
+        self.end(task, Some("h1"), Fab::report("Done."));
+        self.tick();
+        let mut pr = clean("h1");
+        change(&mut pr);
+        self.forge.prs.borrow_mut().insert(101, pr);
+        task
+    }
+}
+
+fn clean(head: &str) -> gate::PullRequest {
+    gate::PullRequest {
+        open: true,
+        merged: false,
+        draft: false,
+        mergeable: Mergeable::Yes,
+        behind: false,
+        checks: Outcome::Success,
+        review: Outcome::Success,
+        level: Level::Standard,
+        head: head.into(),
+        approved: None,
+        age: 0,
+    }
+}
+
+#[test]
+fn a_tick_starts_open_tasks_up_to_the_slots() {
+    let mut fab = Fab::new();
+    fab.add("One");
+    fab.add("Two");
+    fab.add("Three");
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    let started = fab.runner.started.borrow();
+    assert!(!started[0].resume);
+    assert!(started[0].prompt.contains("## Task 1: One"));
+    assert!(started[0].prompt.contains("The body."));
+    drop(started);
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "running tasks start no second run");
+}
+
+#[test]
+fn the_commits_of_a_run_open_a_pull_request_with_the_goal() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, Some("h1"), Fab::report("## Done\n\nI did it."));
+    fab.tick();
+    let opened = fab.forge.opened.borrow();
+    assert_eq!(opened.len(), 1);
+    let (branch, title, body) = &opened[0];
+    assert_eq!(branch, "task/1");
+    assert_eq!(title, "One");
+    assert!(body.starts_with("## Goal\n\nTask 1: One\n\nThe body."));
+    assert!(
+        body.contains("### Done"),
+        "the report cannot end the goal: {body}"
+    );
+    drop(opened);
+    let session = session::get(&fab.store, task).unwrap().unwrap();
+    assert_eq!(session.pr, Some(101));
+}
+
+#[test]
+fn a_run_without_commits_asks_the_owner_and_resumes_with_the_answer() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, None, Fab::report("I could not."));
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert!(open[0].question.contains("I could not."));
+    fab.tick();
+    assert_eq!(fab.starts(), 1, "a task waits for its decision");
+
+    fab.answer_last("Try harder.");
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    let started = fab.runner.started.borrow();
+    assert!(started[1].resume);
+    assert!(started[1].prompt.contains("Try harder."));
+    drop(started);
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "an answer is given once");
+}
+
+#[test]
+fn a_builder_can_add_tasks_and_ask_a_decision() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    let output: Output = serde_json::from_str(
+        r#"{"report": "Asked.", "tasks": [{"title": "Two", "body": "More."}],
+            "decision": {"question": "Which?", "options": ["a", "b"], "recommendation": "a"}}"#,
+    )
+    .unwrap();
+    fab.end(task, None, output);
+    fab.tick();
+    let tasks = task::list(&fab.store, task::States::Open).unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[1].parent, Some(task));
+    let events = event::list(
+        &fab.store,
+        &event::Filter {
+            subject: Some("task/2".into()),
+            after: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(events[0].actor, "builder/task-1");
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].question, "Which?");
+    assert_eq!(open[0].options, vec!["a", "b"]);
+}
+
+#[test]
+fn a_builder_that_only_adds_tasks_splits_its_task() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    let output: Output =
+        serde_json::from_str(r#"{"tasks": [{"title": "Two"}, {"title": "Three"}]}"#).unwrap();
+    fab.end(task, None, output);
+    fab.tick();
+    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "open");
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "only the owner drops the task");
+    assert_eq!(
+        open[0].recommendation.as_deref(),
+        Some(drop_task(task).as_str())
+    );
+}
+
+#[test]
+fn a_forge_failure_leaves_the_run_open_and_the_next_tick_tries_again() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, Some("h1"), Fab::report("Done."));
+    fab.forge.fail_open.set(true);
+    fab.tick();
+    assert_eq!(fab.failures(), 1);
+    assert_eq!(session::open_runs(&fab.store).unwrap().len(), 1);
+    fab.tick();
+    assert_eq!(fab.forge.opened.borrow().len(), 1);
+    assert!(session::open_runs(&fab.store).unwrap().is_empty());
+    assert!(fab.open_decisions().is_empty());
+}
+
+#[test]
+fn a_failed_start_goes_to_the_owner() {
+    let mut fab = Fab::new();
+    fab.add("One");
+    fab.runner.fail_start.set(true);
+    fab.tick();
+    assert_eq!(fab.failures(), 1);
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "the task does not wait without a decision");
+    fab.answer_last("Try again.");
+    fab.tick();
+    assert_eq!(fab.starts(), 1, "the failed start did not start");
+    let started = fab.runner.started.borrow();
+    assert!(!started[0].resume, "the agent session is new");
+    assert!(started[0].prompt.contains("You are the builder"));
+    assert!(started[0].prompt.contains("Try again."));
+}
+
+#[test]
+fn failed_checks_resume_the_builder_once_for_each_commit() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    assert!(fab.last_prompt().contains("feedback for #101: FixChecks"));
+    assert!(fab.runner.started.borrow()[1].resume);
+
+    // The builder stops with no new commit: the owner decides.
+    fab.end(task, None, Fab::report("No idea."));
+    fab.tick();
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    assert_eq!(fab.open_decisions().len(), 1);
+
+    // After the answer, the builder resumes, and the tick can ask again.
+    fab.answer_last("Look at the log.");
+    fab.tick();
+    assert_eq!(fab.starts(), 3);
+    fab.end(task, None, Fab::report("Still no idea."));
+    fab.tick();
+    assert_eq!(fab.open_decisions().len(), 1);
+}
+
+#[test]
+fn a_new_commit_gets_new_feedback() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.review = Outcome::Failure);
+    fab.tick();
+    fab.end(task, Some("h2"), Fab::report("Fixed."));
+    // The push changes the head of the pull request, and the new commit fails the review too.
+    fab.forge.prs.borrow_mut().insert(101, {
+        let mut pr = clean("h2");
+        pr.review = Outcome::Failure;
+        pr
+    });
+    fab.tick();
+    assert_eq!(fab.forge.comments.borrow().len(), 1);
+    assert_eq!(fab.starts(), 3);
+    assert!(fab.last_prompt().contains("FixReview"));
+}
+
+#[test]
+fn a_protected_change_merges_after_the_owner_approves_its_head_on_the_forge() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    fab.tick();
+    assert_eq!(
+        *fab.forge.review_requests.borrow(),
+        vec![101],
+        "the tick asks once"
+    );
+    assert!(
+        fab.open_decisions().is_empty(),
+        "the task waits for no decision"
+    );
+    assert!(fab.forge.merged.borrow().is_empty());
+
+    fab.forge.prs.borrow_mut().get_mut(&101).unwrap().approved = Some("h1".into());
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+    assert_eq!(fab.starts(), 1, "an approval does not resume the builder");
+}
+
+#[test]
+fn a_new_head_of_a_protected_change_needs_a_new_review() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    {
+        let mut prs = fab.forge.prs.borrow_mut();
+        let pr = prs.get_mut(&101).unwrap();
+        pr.approved = None;
+        pr.head = "h2".into();
+    }
+    fab.tick();
+    assert_eq!(*fab.forge.review_requests.borrow(), vec![101, 101]);
+    assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn a_protected_change_whose_review_failed_is_a_question() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| {
+        pr.level = Level::Protected;
+        pr.review = Outcome::Error;
+    });
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].options.len(), 2);
+    assert!(fab.forge.review_requests.borrow().is_empty());
+}
+
+#[test]
+fn the_end_of_a_run_records_its_usage_and_report() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    let usage = serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9});
+    fab.end(
+        task,
+        Some("h1"),
+        Output {
+            usage: usage.clone(),
+            ..Fab::report("Done.")
+        },
+    );
+    fab.tick();
+    let events = crate::event::list(
+        &fab.store,
+        &crate::event::Filter {
+            subject: Some(task::subject(task)),
+            after: None,
+        },
+    )
+    .unwrap();
+    let ended = events.iter().find(|e| e.kind == "run.ended").unwrap();
+    assert_eq!(ended.data["usage"], usage);
+    assert_eq!(ended.data["report"], "Done.");
+}
+
+#[test]
+fn a_change_behind_the_default_branch_is_updated() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.behind = true);
+    fab.tick();
+    assert_eq!(*fab.forge.updated.borrow(), vec![101]);
+    assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn one_change_merges_in_each_tick() {
+    let mut fab = Fab::new();
+    let one = fab.add("One");
+    let two = fab.add("Two");
+    fab.tick();
+    fab.end(one, Some("h1"), Fab::report("Done."));
+    fab.end(two, Some("h2"), Fab::report("Done."));
+    fab.tick();
+    fab.forge.prs.borrow_mut().insert(101, clean("h1"));
+    fab.forge.prs.borrow_mut().insert(102, clean("h2"));
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+}
+
+#[test]
+fn a_merged_pull_request_finishes_its_task() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.merged = true);
+    fab.tick();
+    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "done");
+    fab.tick();
+    assert_eq!(fab.starts(), 1);
+}
+
+#[test]
+fn a_closed_pull_request_goes_to_the_owner_and_can_start_again() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.open = false);
+    fab.tick();
+    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "open");
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "only the owner drops the task");
+    assert_eq!(
+        open[0].recommendation.as_deref(),
+        Some(drop_task(task).as_str())
+    );
+
+    fab.answer_last("Open it again.");
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(task, Some("h1"), Fab::report("Same commits."));
+    fab.tick();
+    assert_eq!(fab.forge.opened.borrow().len(), 2, "a new pull request");
+}
+
+#[test]
+fn feedback_whose_run_did_not_start_is_given_again() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.runner.fail_start.set(true);
+    fab.tick();
+    assert_eq!(fab.failures(), 1);
+    fab.tick();
+    assert!(
+        fab.open_decisions().is_empty(),
+        "the builder did not get the feedback"
+    );
+    assert_eq!(fab.starts(), 2);
+    assert!(fab.last_prompt().contains("FixChecks"));
+}
+
+#[test]
+fn an_error_of_one_task_does_not_stop_the_others() {
+    let mut fab = Fab::new();
+    let one = fab.add("One");
+    let two = fab.add("Two");
+    fab.tick();
+    fab.end(one, Some("h1"), Fab::report("Done."));
+    fab.end(two, Some("h2"), Fab::report("Done."));
+    fab.forge.fail_open.set(true);
+    fab.tick();
+    assert_eq!(fab.failures(), 1);
+    assert_eq!(
+        fab.forge.opened.borrow().len(),
+        1,
+        "the other task opens its pull request"
+    );
+}
+
+#[test]
+fn the_same_error_twice_goes_to_the_owner_once() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, Some("h1"), Fab::report("Done."));
+    for _ in 0..3 {
+        fab.forge.fail_open.set(true);
+        fab.tick();
+    }
+    fab.forge.fail_open.set(false);
+    assert_eq!(fab.failures(), 2, "the task waits for the owner after two");
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert!(open[0].question.contains("the forge failed"));
+
+    fab.answer_last("Try again.");
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "the answer resumes the builder");
+    assert!(fab.last_prompt().contains("Try again."));
+    fab.end(task, Some("h1"), Fab::report("Again."));
+    fab.tick();
+    assert_eq!(
+        fab.forge.opened.borrow().len(),
+        1,
+        "the commits of the first run open the pull request"
+    );
+}
+
+#[test]
+fn a_report_whose_comment_failed_is_posted_by_the_retry() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(1, Some("h2"), Fab::report("Fixed."));
+    fab.forge.fail_comment.set(true);
+    fab.tick();
+    assert!(fab.forge.comments.borrow().is_empty());
+    fab.tick();
+    let comments = fab.forge.comments.borrow();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].1.contains("h2") && comments[0].1.contains("Fixed."));
+}
+
+#[test]
+fn a_run_without_new_commits_posts_no_report() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.tick();
+    fab.end(1, Some("h1"), Fab::report("Nothing to fix."));
+    fab.tick();
+    assert!(fab.forge.comments.borrow().is_empty());
+}
+
+#[test]
+fn the_run_of_a_dropped_task_opens_no_pull_request() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    task::done(&mut fab.store, "owner", task).unwrap();
+    fab.end(task, Some("h1"), Fab::report("Done."));
+    fab.tick();
+    assert!(fab.forge.opened.borrow().is_empty());
+    assert!(fab.open_decisions().is_empty());
+    assert!(session::open_runs(&fab.store).unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_review_request_leaves_the_change_waiting() {
+    let mut fab = Fab::new();
+    fab.forge.refuse_reviews.set(true);
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    for _ in 0..3 {
+        fab.tick();
+    }
+    assert_eq!(fab.failures(), 0);
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "a notice tells the owner");
+    assert!(open[0].notice);
+    assert_eq!(
+        *fab.forge.review_requests.borrow(),
+        vec![101],
+        "asked once for the head"
+    );
+    assert_eq!(fab.starts(), 1);
+    assert!(fab.forge.merged.borrow().is_empty());
+
+    fab.answer_last("ok");
+    fab.tick();
+    assert_eq!(fab.starts(), 1, "the answer of a notice resumes no builder");
+    assert!(
+        fab.open_decisions().is_empty(),
+        "and the tick does not ask again"
+    );
+    fab.forge.prs.borrow_mut().get_mut(&101).unwrap().approved = Some("h1".into());
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+}
+
+#[test]
+fn a_start_that_fails_each_time_goes_to_the_owner_once() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.runner.break_start.set(true);
+    for _ in 0..4 {
+        fab.tick();
+    }
+    assert_eq!(fab.failures(), 2, "the tick stops trying after two");
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert!(open[0].question.contains("the sandbox is broken"));
+}
+
+#[test]
+fn a_notice_does_not_hold_the_merge() {
+    let mut fab = Fab::new();
+    fab.forge.refuse_reviews.set(true);
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    assert_eq!(fab.open_decisions().len(), 1);
+    fab.forge.prs.borrow_mut().get_mut(&101).unwrap().approved = Some("h1".into());
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+    assert_eq!(fab.starts(), 1);
+}
+
+#[test]
+fn an_open_notice_does_not_stop_a_question_about_an_error() {
+    let mut fab = Fab::new();
+    fab.forge.refuse_reviews.set(true);
+    fab.with_pr(|pr| pr.level = Level::Protected);
+    fab.tick();
+    assert_eq!(fab.open_decisions().len(), 1, "the notice");
+    fab.forge.break_pull_request.set(true);
+    for _ in 0..3 {
+        fab.tick();
+    }
+    assert_eq!(fab.failures(), 2);
+    let questions: Vec<_> = fab
+        .open_decisions()
+        .into_iter()
+        .filter(|d| !d.notice)
+        .collect();
+    assert_eq!(questions.len(), 1);
+    assert!(
+        questions[0]
+            .question
+            .contains("cannot read the pull request")
+    );
+}

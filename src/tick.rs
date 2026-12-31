@@ -1,0 +1,567 @@
+//! The tick: one pass of the fab. It ends the runs that finished, and then takes the next
+//! step for each open task. A tick is safe to repeat: each step depends only on the store and on
+//! the state of the forge.
+//!
+//! The builder of a task is one agent session in a sandbox with no credentials. It commits, and
+//! stops. The tick pushes its commits to the branch of the task, opens the pull request, and
+//! resumes the session with the results of the checks and the review, and with the answers of the
+//! owner. A session that waits holds no slot.
+
+use crate::gate::{self, Step};
+use crate::session::{self, Field, Run};
+use crate::{Store, decision, event, task};
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::json;
+
+/// The actor of the changes that the tick makes.
+pub const ACTOR: &str = "fab";
+
+/// The forge: the host of the repository and its pull requests.
+pub trait Forge {
+    /// The state of a pull request.
+    fn pull_request(&self, number: i64) -> Result<gate::PullRequest>;
+    /// Gets the commits of a run, and pushes them to the branch of the task, unless the branch has
+    /// them. Gives the newest commit of the builder, or none when the builder has no commits.
+    fn push(&self, run: &Run, branch: &str) -> Result<Option<String>>;
+    /// Opens a pull request, and gives its number.
+    fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64>;
+    fn comment(&self, number: i64, body: &str) -> Result<()>;
+    /// Merges the default branch into the branch of a pull request.
+    fn update(&self, number: i64) -> Result<()>;
+    /// Asks the owner to review a pull request.
+    fn request_review(&self, number: i64) -> Result<()>;
+    /// Merges a pull request, only if its head is still `head`.
+    fn merge(&self, number: i64, head: &str) -> Result<()>;
+    /// What the builder needs to know to fix the step: a log of the failed checks, or the review.
+    fn feedback(&self, number: i64, step: &Step) -> Result<String>;
+}
+
+/// What a run of the builder left.
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct Output {
+    /// The final message of the agent.
+    #[serde(default)]
+    pub report: String,
+    /// Tasks that the builder adds.
+    #[serde(default)]
+    pub tasks: Vec<NewTask>,
+    /// A question for the owner.
+    #[serde(default)]
+    pub decision: Option<NewDecision>,
+    /// The cost of the run, as the agent gives it: `cost_usd`, `turns`, and `duration_ms`.
+    #[serde(default)]
+    pub usage: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewTask {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewDecision {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    pub recommendation: Option<String>,
+}
+
+/// The state of a run.
+#[derive(Debug)]
+pub enum RunState {
+    Running,
+    /// The run ended, with the exit status of the agent, or none if the host lost the run.
+    Ended(Option<i64>, Output),
+}
+
+/// Runs builders in sandboxes.
+pub trait Runner {
+    /// Starts a run. `resume` is true when the agent session exists.
+    fn start(&self, run: &Run, agent_session: &str, resume: bool, prompt: &str) -> Result<()>;
+    /// The agent session exists, so a start resumes it.
+    fn has_session(&self, task: i64, agent_session: &str) -> bool;
+    fn state(&self, run: &Run) -> Result<RunState>;
+    /// A new id for an agent session.
+    fn new_session(&self) -> Result<String>;
+}
+
+/// The settings of the tick.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The most runs at the same time.
+    pub slots: usize,
+}
+
+/// The branch of a task.
+pub fn branch(task: i64) -> String {
+    format!("task/{task}")
+}
+
+/// Runs one tick.
+pub fn tick(
+    store: &mut Store,
+    forge: &dyn Forge,
+    runner: &dyn Runner,
+    settings: &Settings,
+) -> Result<()> {
+    // An error of one task stops only that task: the tick records it, and goes on.
+    for run in session::open_runs(store)? {
+        let result = match runner.state(&run) {
+            Ok(RunState::Ended(exit, output)) => finish(store, forge, &run, exit, output),
+            Ok(RunState::Running) => Ok(()),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = result {
+            failed(store, run.task, Some(&run), &err)?;
+        }
+    }
+    let running: Vec<i64> = session::open_runs(store)?.iter().map(|r| r.task).collect();
+    let mut busy = running.len();
+    let mut merged = false;
+    for task in task::list(store, task::States::Open)? {
+        if running.contains(&task.id) {
+            continue;
+        }
+        let id = task.id;
+        if let Err(err) = step(store, forge, runner, settings, task, &mut busy, &mut merged) {
+            failed(store, id, None, &err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Records the error of a task. The same error twice in a row goes to the owner, once: the
+/// cause does not go away by itself.
+fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) -> Result<()> {
+    let error = format!("{err:#}");
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        after: None,
+    };
+    // A failed start records the start and the end of its run, so look past them.
+    let again = event::list(store, &filter)?
+        .iter()
+        .rfind(|e| e.kind != "run.started" && e.kind != "run.ended")
+        .is_some_and(|e| e.kind == "tick.failed" && e.data["error"] == error.as_str());
+    record(store, task, "tick.failed", json!({"error": error}))?;
+    let open = decision::for_task(store, task)?
+        .iter()
+        .any(|d| d.answer.is_none() && !d.notice);
+    if again && !open {
+        // A task with an open run gets no answer, so end the run. Its commits are in the bundle
+        // of the next run too.
+        if let Some(run) = run {
+            let report = format!("The tick could not take the output of the run: {error}");
+            session::end_run(store, ACTOR, run, None, &serde_json::Value::Null, &report)?;
+        }
+        decision::ask(
+            store,
+            ACTOR,
+            task,
+            &format!(
+                "The tick fails for task {task} each time, with this error:\n\n{error}\n\nHow does the builder continue?"
+            ),
+            &stuck_options(task),
+            Some(GUIDE),
+        )?;
+    }
+    Ok(())
+}
+
+/// Takes the next step for one open task that has no run.
+fn step(
+    store: &mut Store,
+    forge: &dyn Forge,
+    runner: &dyn Runner,
+    settings: &Settings,
+    task: task::Task,
+    busy: &mut usize,
+    merged: &mut bool,
+) -> Result<()> {
+    let id = task.id;
+    let decisions = decision::for_task(store, id)?;
+    // A notice tells the owner something, and holds no task.
+    if decisions.iter().any(|d| d.answer.is_none() && !d.notice) {
+        return Ok(());
+    }
+    let mut answers = Vec::new();
+    for d in decisions
+        .iter()
+        .filter(|d| d.answer.is_some() && d.delivered_at.is_none())
+    {
+        if d.notice {
+            // The answer of a notice goes to no builder.
+            decision::deliver(store, ACTOR, d.id)?;
+        } else {
+            answers.push(d);
+        }
+    }
+    let session = session::get(store, id)?;
+    if !answers.is_empty() {
+        if *busy >= settings.slots {
+            return Ok(());
+        }
+        let mut prompt = String::from("The owner answered your questions.\n");
+        for d in &answers {
+            prompt.push_str(&format!(
+                "\n## {}\n\n{}\n",
+                d.question,
+                d.answer.as_deref().unwrap_or_default()
+            ));
+        }
+        prompt.push_str(&format!("\n{RESUME}"));
+        let session = match session {
+            Some(s) => s,
+            None => session::create(store, ACTOR, id, &runner.new_session()?)?,
+        };
+        begin(store, runner, &session, &task, "answer", &prompt)?;
+        for d in answers {
+            decision::deliver(store, ACTOR, d.id)?;
+        }
+        // The builder had a chance to act on the answers, so the tick can ask again.
+        session::set(store, ACTOR, id, Field::AskedHead, "")?;
+        *busy += 1;
+        return Ok(());
+    }
+    let Some(session) = session else {
+        if *busy < settings.slots {
+            let session = session::create(store, ACTOR, id, &runner.new_session()?)?;
+            begin(store, runner, &session, &task, "start", "")?;
+            *busy += 1;
+        }
+        return Ok(());
+    };
+    let Some(pr) = session.pr else {
+        // No run, no open decision, and no pull request: a start failed. The owner decides.
+        decision::ask(
+            store,
+            ACTOR,
+            id,
+            "The builder has no pull request and no run, for example because its start failed. How does the builder continue?",
+            &stuck_options(id),
+            Some(GUIDE),
+        )?;
+        return Ok(());
+    };
+    let state = forge.pull_request(pr)?;
+    let head = state.head.clone();
+    let step = gate::step(&state);
+    match step {
+        Step::Merged => {
+            task::done(store, ACTOR, id)?;
+            record(store, id, "pr.ended", json!({"pr": pr, "head": head}))?;
+        }
+        Step::Closed => {
+            // Anyone with access to the forge can close a pull request, and only the owner
+            // drops a task. The next commits of the builder open a new pull request.
+            session::forget_pr(store, ACTOR, id)?;
+            let resume = "Write guidance: the builder resumes with the answer, and its next commits open a new pull request.";
+            let drop = drop_task(id);
+            decision::ask(
+                store,
+                ACTOR,
+                id,
+                &format!("Pull request #{pr} closed without a merge. How does task {id} continue?"),
+                &[drop.clone(), resume.to_string()],
+                Some(&drop),
+            )?;
+        }
+        Step::Wait(_) => {}
+        Step::FixChecks | Step::FixReview | Step::FixConflict => {
+            if session.fed_head.as_deref() == Some(head.as_str()) {
+                if session.asked_head.as_deref() != Some(head.as_str()) {
+                    decision::ask(
+                        store,
+                        ACTOR,
+                        id,
+                        &format!(
+                            "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. How does the builder continue?"
+                        ),
+                        &stuck_options(id),
+                        Some(GUIDE),
+                    )?;
+                    session::set(store, ACTOR, id, Field::AskedHead, &head)?;
+                }
+            } else if *busy < settings.slots {
+                let feedback = forge.feedback(pr, &step)?;
+                begin(
+                    store,
+                    runner,
+                    &session,
+                    &task,
+                    reason(&step),
+                    &format!("{feedback}\n\n{RESUME}"),
+                )?;
+                // After the start: a builder whose run did not start did not get the feedback.
+                session::set(store, ACTOR, id, Field::FedHead, &head)?;
+                *busy += 1;
+            }
+        }
+        Step::Update => {
+            forge.update(pr)?;
+            record(store, id, "pr.updated", json!({"pr": pr, "head": head}))?;
+        }
+        Step::Owner(why) => {
+            if session.asked_head.as_deref() != Some(head.as_str()) {
+                if why == gate::NEEDS_APPROVAL {
+                    // Only a review by the owner on the forge approves: no answer in the store
+                    // proves who gave it. The task waits for no decision.
+                    // GitHub refuses the request while the fab uses the account of the owner. The
+                    // change then waits all the same.
+                    let refused = forge.request_review(pr).err().map(|e| format!("{e:#}"));
+                    record(
+                        store,
+                        id,
+                        "pr.review_requested",
+                        json!({"pr": pr, "head": head, "refused": refused}),
+                    )?;
+                    if refused.is_some() {
+                        // GitHub does not tell the owner, so the store does.
+                        decision::notify(
+                            store,
+                            ACTOR,
+                            id,
+                            &format!(
+                                "Pull request #{pr} changes protected paths, and waits for your review that approves commit {head}. GitHub refused to ask you for it, because the fab uses your account. How do you approve it? An answer here only closes this notice, and does not approve."
+                            ),
+                            &[OWN_ACCOUNT.to_string(), drop_task(id)],
+                            Some(OWN_ACCOUNT),
+                        )?;
+                    }
+                } else {
+                    decision::ask(
+                        store,
+                        ACTOR,
+                        id,
+                        &format!(
+                            "Pull request #{pr} waits for the owner: {why}. How does the builder continue?"
+                        ),
+                        &stuck_options(id),
+                        Some(GUIDE),
+                    )?;
+                }
+                session::set(store, ACTOR, id, Field::AskedHead, &head)?;
+            }
+        }
+        Step::Merge => {
+            // One merge in each tick: the other pull requests are then behind, and are
+            // checked again on top of this one.
+            if !*merged {
+                forge.merge(pr, &head)?;
+                *merged = true;
+                record(store, id, "pr.merged", json!({"pr": pr, "head": head}))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The end of the prompt of each resume.
+const RESUME: &str = "First run `git fetch origin`, and merge `origin/$(git branch --show-current)`: code can \
+add commits to your branch on the forge, for example to update it from the default branch. Then fix \
+what this asks, commit, run checks/all.sh, and stop. If your attempts do not narrow the problem, do \
+not try more of the same: write a decision to $FAB_OUT/decision.json, and stop. Your final message \
+is your report.";
+
+/// The way to approve a protected change while the fab uses the account of the owner.
+const OWN_ACCOUNT: &str = "Give the fab a GitHub account of its own, so that the account FAB_OWNER can review \
+the pull request, and approve it on GitHub.";
+
+/// The option, and the recommendation, to guide a builder that cannot go on alone.
+const GUIDE: &str = "Write guidance: the builder resumes with the answer.";
+
+fn drop_task(task: i64) -> String {
+    format!("Drop the task: run `fab task done {task}`.")
+}
+
+/// The options of a question about a builder that cannot go on alone.
+fn stuck_options(task: i64) -> Vec<String> {
+    vec![GUIDE.to_string(), drop_task(task)]
+}
+
+fn reason(step: &Step) -> &'static str {
+    match step {
+        Step::FixChecks => "fix-checks",
+        Step::FixReview => "fix-review",
+        _ => "fix-conflict",
+    }
+}
+
+fn first_prompt(task: &task::Task) -> String {
+    format!(
+        "You are the builder of a task of the fab: a software factory that improves its own code. This \
+checkout is the repository of the fab, on the branch of your task. Read AGENTS.md first, and obey it.
+
+You have no GitHub credentials. Do not push. Commit your work on the current branch, in small commits \
+that each have one subject. Run checks/all.sh before you stop, and fix what it finds. Leave nothing \
+uncommitted. After you stop, code pushes your commits and opens a pull request. Later, this session \
+resumes with the results of the checks and of an independent review, which you then fix.
+
+To add tasks for other work that you find, write a JSON array of objects with \"title\" and \"body\" to \
+the file $FAB_OUT/tasks.json. If the task needs a decision by the owner, write an object with \
+\"question\", \"options\" (an array of strings), and \"recommendation\" to $FAB_OUT/decision.json, and \
+stop. This session resumes with the answer.
+
+Your final message is your report. Say what you did, what remains, and what you did not verify.
+
+## Task {}: {}
+
+{}
+",
+        task.id, task.title, task.body
+    )
+}
+
+/// Records the start of a run, and starts it. A new agent session gets the first prompt before
+/// `prompt`.
+fn begin(
+    store: &mut Store,
+    runner: &dyn Runner,
+    session: &session::Session,
+    task: &task::Task,
+    why: &str,
+    prompt: &str,
+) -> Result<()> {
+    let resume = runner.has_session(session.task, &session.agent_session);
+    let prompt = if resume {
+        prompt.to_string()
+    } else {
+        format!("{}\n{prompt}", first_prompt(task))
+    };
+    let run = session::start_run(store, ACTOR, session.task, why)?;
+    if let Err(err) = runner.start(&run, &session.agent_session, resume, &prompt) {
+        session::end_run(
+            store,
+            ACTOR,
+            &run,
+            None,
+            &serde_json::Value::Null,
+            &format!("The run did not start: {err:#}"),
+        )?;
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Ends a run: pushes its commits, and then records its outputs and its end. When the forge
+/// fails, the run stays open, and the next tick tries again.
+fn finish(
+    store: &mut Store,
+    forge: &dyn Forge,
+    run: &Run,
+    exit: Option<i64>,
+    output: Output,
+) -> Result<()> {
+    let id = run.task;
+    let session = session::get(store, id)?.expect("a run has a session");
+    let task = task::show(store, id)?.task;
+    if task.state != "open" {
+        // The owner dropped the task while its builder ran: keep only the record of the run.
+        return session::end_run(store, ACTOR, run, exit, &output.usage, &output.report);
+    }
+    let pushed = forge.push(run, &branch(id))?;
+    let has_pr = match (&pushed, session.pr) {
+        (Some(head), None) => {
+            let body = format!(
+                "## Goal\n\nTask {id}: {}\n\n{}\n\n## Report of the builder\n\n{}\n",
+                task.title,
+                demote(&task.body),
+                demote(&output.report)
+            );
+            let pr = forge.open(&branch(id), &task.title, &body)?;
+            session::set(store, ACTOR, id, Field::Pr, &pr.to_string())?;
+            record(store, id, "pr.opened", json!({"pr": pr, "head": head}))?;
+            true
+        }
+        // A retry after a failed comment pushes nothing new, so the store says what is reported.
+        (Some(head), Some(pr)) if reported(store, id)?.as_deref() != Some(head.as_str()) => {
+            forge.comment(
+                pr,
+                &format!("Report of the builder for {head}:\n\n{}", output.report),
+            )?;
+            record(store, id, "pr.pushed", json!({"pr": pr, "head": head}))?;
+            true
+        }
+        (_, pr) => pr.is_some(),
+    };
+    session::end_run(store, ACTOR, run, exit, &output.usage, &output.report)?;
+    let actor = format!("builder/task-{id}");
+    let mut added = Vec::new();
+    for new in &output.tasks {
+        added.push(task::add(store, &actor, &new.title, &new.body, Some(id))?.id);
+    }
+    if let Some(d) = &output.decision {
+        decision::ask(
+            store,
+            &actor,
+            id,
+            &d.question,
+            &d.options,
+            d.recommendation.as_deref(),
+        )?;
+    } else if !has_pr && added.is_empty() {
+        decision::ask(
+            store,
+            ACTOR,
+            id,
+            &format!(
+                "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nHow does the builder continue?",
+                output.report
+            ),
+            &stuck_options(id),
+            Some(GUIDE),
+        )?;
+    } else if !has_pr {
+        // Only the owner drops a task, so the owner decides whether the new tasks replace it.
+        let drop = drop_task(id);
+        decision::ask(
+            store,
+            ACTOR,
+            id,
+            &format!(
+                "The builder made no commits, and split task {id} into the tasks {added:?}. Its report:\n\n{}\n\nDo the new tasks replace task {id}?",
+                output.report
+            ),
+            &[drop.clone(), GUIDE.to_string()],
+            Some(&drop),
+        )?;
+    }
+    Ok(())
+}
+
+/// The newest head of a task that the tick reported on its pull request.
+fn reported(store: &Store, task: i64) -> Result<Option<String>> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        after: None,
+    };
+    Ok(event::list(store, &filter)?
+        .iter()
+        .rfind(|e| e.kind == "pr.opened" || e.kind == "pr.pushed")
+        .and_then(|e| e.data["head"].as_str().map(str::to_string)))
+}
+
+fn record(store: &mut Store, task: i64, kind: &str, data: serde_json::Value) -> Result<()> {
+    store.change(|tx| event::record(tx, ACTOR, kind, &task::subject(task), &data))
+}
+
+/// Moves the headings of `text` down one level, so that they cannot end the goal section, which
+/// the review reads.
+fn demote(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.starts_with('#') {
+                format!("#{line}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests;

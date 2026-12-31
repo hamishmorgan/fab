@@ -99,7 +99,7 @@ pub fn show(store: &Store, id: i64) -> Result<Details> {
     })
 }
 
-fn subject(id: i64) -> String {
+pub(crate) fn subject(id: i64) -> String {
     format!("task/{id}")
 }
 

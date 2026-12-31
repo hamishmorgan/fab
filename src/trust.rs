@@ -143,6 +143,7 @@ mod tests {
         assert_eq!(record.level(["charter/purpose.md"]), Level::Protected);
         assert_eq!(record.level(["trust"]), Level::Protected);
         assert_eq!(record.level(["src/gate.rs"]), Level::Protected);
-        assert_eq!(record.level(["src/task.rs"]), Level::Standard);
+        assert_eq!(record.level(["src/task.rs"]), Level::Protected);
+        assert_eq!(record.level(["README.md", "tests/cli.rs"]), Level::Standard);
     }
 }

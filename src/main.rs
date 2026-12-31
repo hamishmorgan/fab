@@ -1,20 +1,24 @@
-//! `fab`: the command-line interface that controls the store of the fab. Each command prints JSON.
+//! `fab`: the command-line interface that controls the fab. Each command prints JSON.
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use fab::{Store, decision, event, task};
+use fab::github::GitHub;
+use fab::layout::{self, Layout};
+use fab::sandbox::Sandbox;
+use fab::{Store, decision, event, task, tick};
 use serde::Serialize;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(about = "Controls the store of the fab. Each command prints JSON.")]
+#[command(about = "Controls the fab. Each command prints JSON.")]
 struct Cli {
     /// The store. The default is store.db in $FAB_HOME, or in ~/.local/share/fab.
     #[arg(long, env = "FAB_STORE", global = true)]
     store: Option<PathBuf>,
-    /// Who runs the command. Each change records it.
-    #[arg(long, env = "FAB_ACTOR", default_value = "owner", global = true)]
-    actor: String,
+    /// Who runs the command, for example `owner`. Each change records it. A change needs it, and
+    /// has no default, so that no caller is the owner by accident.
+    #[arg(long, env = "FAB_ACTOR", global = true)]
+    actor: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -35,6 +39,26 @@ enum Command {
         /// Only events with a larger id.
         #[arg(long)]
         after: Option<i64>,
+    },
+    /// Run one tick: end the runs that finished, and take the next step for each open task.
+    /// Prints the events of the tick.
+    Tick {
+        /// The repository on GitHub, as owner/name.
+        #[arg(long, env = "FAB_REPO")]
+        repo: String,
+        /// The GitHub account of the owner, whose review approves a change to a protected path. The
+        /// default is the owner of the repository.
+        #[arg(long, env = "FAB_OWNER")]
+        owner: Option<String>,
+        /// The most builder runs at the same time.
+        #[arg(long, env = "FAB_SLOTS", default_value_t = 2)]
+        slots: usize,
+        /// The model of the builders.
+        #[arg(long, env = "FAB_BUILD_MODEL", default_value = "claude-opus-5-5")]
+        model: String,
+        /// The time limit of one run, as for timeout(1).
+        #[arg(long, env = "FAB_BUILD_TIMEOUT", default_value = "60m")]
+        timeout: String,
     },
 }
 
@@ -95,17 +119,21 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     let mut store = Store::open(&cli.store.map_or_else(default_store, Ok)?)?;
-    let actor = cli.actor.as_str();
+    let actor = || {
+        cli.actor
+            .as_deref()
+            .context("a change needs an actor: set --actor or FAB_ACTOR, for example to owner")
+    };
     match cli.command {
         Command::Task(command) => match command {
             TaskCommand::Add {
                 title,
                 body,
                 parent,
-            } => print(&task::add(&mut store, actor, &title, &body, parent)?),
+            } => print(&task::add(&mut store, actor()?, &title, &body, parent)?),
             TaskCommand::List { state } => print(&task::list(&store, state)?),
             TaskCommand::Show { id } => print(&task::show(&store, id)?),
-            TaskCommand::Done { id } => print(&task::done(&mut store, actor, id)?),
+            TaskCommand::Done { id } => print(&task::done(&mut store, actor()?, id)?),
         },
         Command::Decision(command) => match command {
             DecisionCommand::Ask {
@@ -115,7 +143,7 @@ fn run(cli: Cli) -> Result<()> {
                 recommendation,
             } => print(&decision::ask(
                 &mut store,
-                actor,
+                actor()?,
                 task,
                 &question,
                 &options,
@@ -123,24 +151,68 @@ fn run(cli: Cli) -> Result<()> {
             )?),
             DecisionCommand::List { all } => print(&decision::list(&store, all)?),
             DecisionCommand::Answer { id, answer } => {
-                print(&decision::answer(&mut store, actor, id, &answer)?)
+                print(&decision::answer(&mut store, actor()?, id, &answer)?)
             }
         },
         Command::Events { subject, after } => {
             print(&event::list(&store, &event::Filter { subject, after })?)
         }
+        Command::Tick {
+            repo,
+            owner,
+            slots,
+            model,
+            timeout,
+        } => {
+            let all = event::Filter {
+                subject: None,
+                after: None,
+            };
+            let before = event::list(&store, &all)?.last().map(|e| e.id);
+            let home = layout::default_home().context("set FAB_HOME or HOME")?;
+            let layout = Layout { home };
+            let owner =
+                owner.unwrap_or_else(|| repo.split('/').next().unwrap_or_default().to_string());
+            let forge = GitHub::new(&repo, &owner, &layout)?;
+            let runner = Sandbox {
+                layout,
+                agent: fab::sandbox::which("claude")?,
+                token: token()?,
+                model,
+                timeout,
+            };
+            let settings = tick::Settings { slots };
+            tick::tick(&mut store, &forge, &runner, &settings)?;
+            let after = event::Filter {
+                subject: None,
+                after: before,
+            };
+            print(&event::list(&store, &after)?)
+        }
     }
 }
 
 fn default_store() -> Result<PathBuf> {
-    let home = match std::env::var_os("FAB_HOME") {
-        Some(home) => PathBuf::from(home),
-        None => {
-            PathBuf::from(std::env::var_os("HOME").context("set FAB_HOME, FAB_STORE, or HOME")?)
-                .join(".local/share/fab")
-        }
-    };
-    Ok(home.join("store.db"))
+    Ok(layout::default_home()
+        .context("set FAB_HOME, FAB_STORE, or HOME")?
+        .join("store.db"))
+}
+
+/// The subscription token of the builders: `$FAB_OAUTH_TOKEN`, or the line `FAB_OAUTH_TOKEN=` in
+/// `~/.config/fab/env`. The file is read as data, not run.
+fn token() -> Result<String> {
+    if let Ok(token) = std::env::var("FAB_OAUTH_TOKEN") {
+        return Ok(token);
+    }
+    let home = std::env::var_os("HOME").context("set HOME or FAB_OAUTH_TOKEN")?;
+    let file = PathBuf::from(home).join(".config/fab/env");
+    let text = std::fs::read_to_string(&file)
+        .with_context(|| format!("set FAB_OAUTH_TOKEN, or put it in {}", file.display()))?;
+    text.lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("FAB_OAUTH_TOKEN="))
+        .map(str::to_string)
+        .with_context(|| format!("{} has no line FAB_OAUTH_TOKEN=", file.display()))
 }
 
 fn print(value: &impl Serialize) -> Result<()> {

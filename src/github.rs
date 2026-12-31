@@ -1,0 +1,600 @@
+//! The forge on GitHub, through the command `gh` and a bare mirror of the repository.
+
+use crate::gate::{self, Mergeable, Outcome, Step};
+use crate::layout::Layout;
+use crate::session::Run;
+use crate::tick::Forge;
+use crate::trust::{Level, Record};
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// A repository on GitHub, for example `owner/name`.
+pub struct GitHub {
+    repo: String,
+    /// The GitHub account of the owner. Only its review approves a change to a protected path.
+    owner: String,
+    layout: Layout,
+}
+
+impl GitHub {
+    /// Makes the mirror if it does not exist, and brings it up to date with GitHub.
+    pub fn new(repo: &str, owner: &str, layout: &Layout) -> Result<GitHub> {
+        let mirror = layout.mirror();
+        if !mirror.exists() {
+            let url = format!("https://github.com/{repo}");
+            run(Command::new("git")
+                .args(["clone", "-q", "--bare", &url])
+                .arg(&mirror))?;
+        }
+        git(
+            &mirror,
+            &[
+                "fetch",
+                "-q",
+                "--prune",
+                "origin",
+                "+refs/heads/*:refs/heads/*",
+            ],
+        )?;
+        Ok(GitHub {
+            repo: repo.to_string(),
+            owner: owner.to_string(),
+            layout: layout.clone(),
+        })
+    }
+
+    fn gh(&self, args: &[&str]) -> Result<String> {
+        run(Command::new("gh").args(args))
+    }
+
+    fn gh_input(&self, args: &[&str], input: &str) -> Result<String> {
+        let mut child = Command::new("gh")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("cannot run gh")?;
+        child
+            .stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(input.as_bytes())?;
+        let out = child.wait_with_output()?;
+        if !out.status.success() {
+            bail!(
+                "gh {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        Ok(String::from_utf8(out.stdout)?)
+    }
+
+    fn view(&self, number: i64, fields: &str) -> Result<Value> {
+        let n = number.to_string();
+        let out = self.gh(&["pr", "view", &n, "--repo", &self.repo, "--json", fields])?;
+        Ok(serde_json::from_str(&out)?)
+    }
+}
+
+impl Forge for GitHub {
+    fn pull_request(&self, number: i64) -> Result<gate::PullRequest> {
+        let pr = self.view(
+            number,
+            "state,isDraft,mergeable,statusCheckRollup,headRefOid,commits",
+        )?;
+        let head = pr["headRefOid"].as_str().unwrap_or_default().to_string();
+        let check = rollup(&pr, "CheckRun", "name", "Checks");
+        let checks_outcome = match check {
+            None => Outcome::None,
+            Some(c) if c["status"] != "COMPLETED" => Outcome::Pending,
+            Some(c) if c["conclusion"] == "SUCCESS" => Outcome::Success,
+            Some(_) => Outcome::Failure,
+        };
+        let review = rollup(&pr, "StatusContext", "context", "Review");
+        let review_outcome = match review.map(|c| c["state"].as_str().unwrap_or_default()) {
+            None => Outcome::None,
+            Some("SUCCESS") => Outcome::Success,
+            Some("FAILURE") => Outcome::Failure,
+            Some("PENDING" | "EXPECTED") => Outcome::Pending,
+            Some(_) => Outcome::Error,
+        };
+        let behind: i64 = self
+            .gh(&[
+                "api",
+                &format!("repos/{}/compare/main...{head}", self.repo),
+                "--jq",
+                ".behind_by",
+            ])?
+            .trim()
+            .parse()?;
+        // The mirror has each change whole: the API of GitHub gives at most 3000 files of a pull
+        // request. GitHub can make a head, for example when it updates a branch, so get it.
+        let mirror = self.layout.mirror();
+        if git(&mirror, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_err() {
+            git(&mirror, &["fetch", "-q", "--no-tags", "origin", &head])?;
+        }
+        let level = level(&mirror, &head)?;
+        let reviews: Value = serde_json::from_str(&self.gh(&[
+            "api",
+            "--paginate",
+            "--slurp",
+            &format!("repos/{}/pulls/{number}/reviews", self.repo),
+        ])?)?;
+        let approval = approved(&reviews, &self.owner, &head);
+        let committed = pr["commits"]
+            .as_array()
+            .and_then(|c| c.last())
+            .and_then(|c| c["committedDate"].as_str())
+            .and_then(seconds)
+            .unwrap_or(0);
+        Ok(gate::PullRequest {
+            open: pr["state"] == "OPEN",
+            merged: pr["state"] == "MERGED",
+            draft: pr["isDraft"] == true,
+            mergeable: match pr["mergeable"].as_str() {
+                Some("MERGEABLE") => Mergeable::Yes,
+                Some("CONFLICTING") => Mergeable::Conflicting,
+                _ => Mergeable::Unknown,
+            },
+            behind: behind > 0,
+            checks: checks_outcome,
+            review: review_outcome,
+            level,
+            head,
+            approved: approval,
+            age: now().saturating_sub(committed),
+        })
+    }
+
+    fn push(&self, run: &Run, branch: &str) -> Result<Option<String>> {
+        let bundle = self.layout.out(run.task, run.id).join("change.bundle");
+        if !bundle.exists() {
+            return Ok(None);
+        }
+        let mirror = self.layout.mirror();
+        // A bundle is data: fetching it runs nothing from the clone of the builder.
+        git(
+            &mirror,
+            &[
+                "fetch",
+                "-q",
+                "--no-tags",
+                &bundle.to_string_lossy(),
+                "HEAD",
+            ],
+        )?;
+        let head = git(&mirror, &["rev-parse", "FETCH_HEAD"])?
+            .trim()
+            .to_string();
+        let reference = format!("refs/heads/{branch}");
+        let old = git(&mirror, &["rev-parse", "-q", "--verify", &reference])
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        // The branch can be ahead of the builder, for example after an update of the pull request.
+        // A force push would then undo that work.
+        if contains(&mirror, &old, &head) {
+            return Ok(Some(head));
+        }
+        // The repository is public, and CI finds a secret only after the push. The builder can
+        // change the hooks of its clone, so code runs the check here.
+        no_secrets(&mirror, &head)?;
+        git(
+            &mirror,
+            &[
+                "push",
+                "-q",
+                &format!("--force-with-lease={reference}:{old}"),
+                "origin",
+                &format!("{head}:{reference}"),
+            ],
+        )?;
+        git(&mirror, &["update-ref", &reference, &head])?;
+        Ok(Some(head))
+    }
+
+    fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64> {
+        let url = self.gh_input(
+            &[
+                "pr",
+                "create",
+                "--repo",
+                &self.repo,
+                "--base",
+                "main",
+                "--head",
+                branch,
+                "--title",
+                title,
+                "--body-file",
+                "-",
+            ],
+            body,
+        )?;
+        let number = url.trim().rsplit('/').next().unwrap_or_default();
+        number
+            .parse()
+            .with_context(|| format!("gh pr create gave no pull request: {url}"))
+    }
+
+    fn comment(&self, number: i64, body: &str) -> Result<()> {
+        let n = number.to_string();
+        self.gh_input(
+            &[
+                "pr",
+                "comment",
+                &n,
+                "--repo",
+                &self.repo,
+                "--body-file",
+                "-",
+            ],
+            body,
+        )?;
+        Ok(())
+    }
+
+    fn request_review(&self, number: i64) -> Result<()> {
+        // GitHub refuses when the owner is the author.
+        self.gh(&[
+            "api",
+            "-X",
+            "POST",
+            &format!("repos/{}/pulls/{number}/requested_reviewers", self.repo),
+            "-f",
+            &format!("reviewers[]={}", self.owner),
+        ])?;
+        Ok(())
+    }
+
+    fn update(&self, number: i64) -> Result<()> {
+        self.gh(&[
+            "api",
+            "-X",
+            "PUT",
+            &format!("repos/{}/pulls/{number}/update-branch", self.repo),
+        ])?;
+        Ok(())
+    }
+
+    fn merge(&self, number: i64, head: &str) -> Result<()> {
+        self.gh(&[
+            "api",
+            "-X",
+            "PUT",
+            &format!("repos/{}/pulls/{number}/merge", self.repo),
+            "-f",
+            "merge_method=squash",
+            "-f",
+            &format!("sha={head}"),
+        ])?;
+        Ok(())
+    }
+
+    fn feedback(&self, number: i64, step: &Step) -> Result<String> {
+        match step {
+            Step::FixChecks => {
+                let pr = self.view(number, "statusCheckRollup")?;
+                let url = rollup(&pr, "CheckRun", "name", "Checks")
+                    .and_then(|c| c["detailsUrl"].as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let id = url
+                    .split("/runs/")
+                    .nth(1)
+                    .and_then(|rest| rest.split('/').next())
+                    .unwrap_or_default();
+                let log = self
+                    .gh(&["run", "view", id, "--repo", &self.repo, "--log-failed"])
+                    .unwrap_or_else(|e| format!("The log is not available: {e}"));
+                let lines: Vec<&str> = log.lines().collect();
+                let tail = lines[lines.len().saturating_sub(150)..].join("\n");
+                Ok(format!(
+                    "## The checks failed\n\nCI checks failed on your pull request. The end of the log of the failed steps:\n\n```text\n{tail}\n```"
+                ))
+            }
+            Step::FixReview => {
+                // --slurp gives one array of the pages, so the newest review is the last of all pages.
+                let pages: Value = serde_json::from_str(&self.gh(&[
+                    "api",
+                    "--paginate",
+                    "--slurp",
+                    &format!("repos/{}/issues/{number}/comments", self.repo),
+                ])?)?;
+                let review = pages
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .rfind(|c| {
+                        c["user"]["login"] == "github-actions[bot]"
+                            && c["body"]
+                                .as_str()
+                                .is_some_and(|b| b.starts_with("<!-- fab-review: "))
+                    })
+                    .and_then(|c| c["body"].as_str())
+                    .unwrap_or("The review comment is not available.");
+                Ok(format!(
+                    "## The review found defects\n\nAn independent review found defects in your pull request. Fix each blocking finding. If you do not agree with a finding, write your reason in the change, where a reader of the code sees it. You can leave findings that do not block, and name them in your report.\n\n{review}"
+                ))
+            }
+            _ => Ok(
+                "## The change conflicts\n\nYour branch conflicts with the default branch. Run `git fetch origin`, rebase onto origin/main, and resolve the conflicts so that the change still does what the task asks."
+                    .to_string(),
+            ),
+        }
+    }
+}
+
+/// The head, if the newest review by `owner` that approves or rejects is an approval of the
+/// commit `head`. `reviews` has the pages of reviews of a pull request, as `--slurp` gives them.
+fn approved(reviews: &Value, owner: &str, head: &str) -> Option<String> {
+    let last = reviews
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter(|r| r["user"]["login"] == owner)
+        .rfind(|r| r["state"] != "COMMENTED" && r["state"] != "PENDING")?;
+    (last["state"] == "APPROVED" && last["commit_id"] == head).then(|| head.to_string())
+}
+
+/// The trust level of the change from the default branch to `head`, in a repository that has
+/// both. The trust record comes from the default branch, so a change cannot weaken its own gate.
+fn level(repo: &Path, head: &str) -> Result<Level> {
+    let record = Record::parse(&git(repo, &["show", "main:trust"])?)?;
+    // Without rename detection, a rename counts at its old path and at its new path.
+    let paths = git(
+        repo,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-only",
+            &format!("main...{head}"),
+        ],
+    )?;
+    Ok(record.level(paths.lines()))
+}
+
+/// Fails if the commits from the default branch to `head` have a secret, or if the check cannot
+/// run.
+fn no_secrets(repo: &Path, head: &str) -> Result<()> {
+    let scan = Command::new("gitleaks")
+        .args(["git", "--no-banner", "--redact", "--log-opts"])
+        .arg(format!("main..{head}"))
+        .arg(repo)
+        .output()
+        .context("cannot run gitleaks")?;
+    if !scan.status.success() {
+        bail!(
+            "the secret check failed on the commits of the builder, so the tick does not push them"
+        );
+    }
+    Ok(())
+}
+
+/// The branch head `old` has the commit `head`: it is the same commit, or a later one.
+fn contains(repo: &Path, old: &str, head: &str) -> bool {
+    !old.is_empty() && git(repo, &["merge-base", "--is-ancestor", head, old]).is_ok()
+}
+
+/// Runs git in `dir`, a repository that code owns.
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    run(Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(args))
+}
+
+fn run(command: &mut Command) -> Result<String> {
+    let out = command
+        .output()
+        .with_context(|| format!("cannot run {command:?}"))?;
+    if !out.status.success() {
+        bail!(
+            "{command:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The newest entry of a type in the `statusCheckRollup` of a pull request, whose field `key` is
+/// `name`: a run of a workflow, or a commit status.
+fn rollup<'a>(pr: &'a Value, typename: &str, key: &str, name: &str) -> Option<&'a Value> {
+    pr["statusCheckRollup"]
+        .as_array()?
+        .iter()
+        .rfind(|c| c["__typename"] == typename && c[key] == name)
+}
+
+/// The seconds since 1970 of a UTC time such as `2026-12-30T16:42:02Z`. The crates `time` and
+/// `chrono` could parse it. The fab does not use them: GitHub gives times only in this form, and
+/// the gate needs only an age in seconds.
+fn seconds(time: &str) -> Option<u64> {
+    let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>());
+    let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
+    let mut c = clock.split(':').map(|p| p.parse::<f64>());
+    let (h, min, s) = (c.next()?.ok()?, c.next()?.ok()?, c.next()?.ok()?);
+    // Days from 1970-01-01 to the date, in the proleptic Gregorian calendar.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + (h as i64) * 3600 + (min as i64) * 60 + s as i64;
+    u64::try_from(secs).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit(repo: &Path, files: &[(&str, &str)], message: &str) -> String {
+        for (path, text) in files {
+            std::fs::write(repo.join(path), text).unwrap();
+        }
+        git(repo, &["add", "-A"]).unwrap();
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        )
+        .unwrap();
+        git(repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    #[test]
+    fn only_the_newest_verdict_of_the_owner_on_the_head_approves() {
+        let review = |login: &str, state: &str, commit: &str| serde_json::json!({"user": {"login": login}, "state": state, "commit_id": commit});
+        let pages = |reviews: Vec<Value>| serde_json::json!([reviews]);
+        let approve = review("owner", "APPROVED", "h1");
+        assert_eq!(
+            approved(&pages(vec![approve.clone()]), "owner", "h1"),
+            Some("h1".into())
+        );
+        assert_eq!(
+            approved(&pages(vec![approve.clone()]), "owner", "h2"),
+            None,
+            "another head"
+        );
+        let other = review("overseer", "APPROVED", "h1");
+        assert_eq!(
+            approved(&pages(vec![other]), "owner", "h1"),
+            None,
+            "another account"
+        );
+        let comment = review("owner", "COMMENTED", "h1");
+        let later = pages(vec![approve.clone(), comment]);
+        assert_eq!(
+            approved(&later, "owner", "h1"),
+            Some("h1".into()),
+            "a comment is no verdict"
+        );
+        let rejected = pages(vec![approve, review("owner", "CHANGES_REQUESTED", "h1")]);
+        assert_eq!(approved(&rejected, "owner", "h1"), None);
+        let two_pages = serde_json::json!([
+            [review("owner", "CHANGES_REQUESTED", "h1")],
+            [review("owner", "APPROVED", "h1")]
+        ]);
+        assert_eq!(
+            approved(&two_pages, "owner", "h1"),
+            Some("h1".into()),
+            "the last page is the newest"
+        );
+    }
+
+    #[test]
+    fn a_branch_that_is_ahead_contains_the_head_of_the_builder() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        let base = commit(repo, &[("a.md", "a\n")], "base");
+        let builder = commit(repo, &[("a.md", "b\n")], "builder");
+        let update = commit(repo, &[("c.md", "c\n")], "update");
+        assert!(
+            contains(repo, &update, &builder),
+            "an update keeps the commit of the builder"
+        );
+        assert!(contains(repo, &builder, &builder));
+        assert!(
+            !contains(repo, &builder, &update),
+            "a new commit is not in the branch"
+        );
+        assert!(!contains(repo, "", &base), "a new branch contains nothing");
+    }
+
+    #[test]
+    fn the_secret_check_finds_a_token_in_the_commits_of_a_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        commit(repo, &[("a.md", "a\n")], "seed");
+        git(repo, &["checkout", "-q", "-b", "change"]).unwrap();
+        let clean = commit(repo, &[("a.md", "b\n")], "clean");
+        no_secrets(repo, &clean).unwrap();
+        // A new random token in the form of GitHub, so that no token is in this file.
+        let random = |_| std::fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();
+        let token: String = (0..2)
+            .map(random)
+            .collect::<String>()
+            .replace(['-', '\n'], "");
+        let leak = commit(
+            repo,
+            &[("b.toml", &format!("token = \"ghp_{}\"\n", &token[..36]))],
+            "leak",
+        );
+        assert!(no_secrets(repo, &leak).is_err());
+    }
+
+    #[test]
+    fn the_level_of_a_change_counts_renames_at_both_paths_and_uses_the_record_of_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        commit(
+            repo,
+            &[
+                ("trust", "trust protected\ngate.rs protected\n"),
+                ("gate.rs", "gate\n"),
+                ("a.md", "a\n"),
+            ],
+            "seed",
+        );
+        git(repo, &["checkout", "-q", "-b", "change"]).unwrap();
+        let doc = commit(repo, &[("a.md", "b\n")], "doc");
+        assert_eq!(level(repo, &doc).unwrap(), Level::Standard);
+        git(repo, &["mv", "gate.rs", "weak.rs"]).unwrap();
+        let renamed = commit(repo, &[], "rename");
+        assert_eq!(level(repo, &renamed).unwrap(), Level::Protected);
+        git(repo, &["checkout", "-q", &doc]).unwrap();
+        let weakened = commit(repo, &[("trust", "")], "weaken");
+        assert_eq!(
+            level(repo, &weakened).unwrap(),
+            Level::Protected,
+            "trust is in its own record"
+        );
+        git(repo, &["checkout", "-q", "main"]).unwrap();
+        let ahead = commit(repo, &[("gate.rs", "new gate\n")], "main moves");
+        assert_ne!(ahead, doc);
+        assert_eq!(
+            level(repo, &doc).unwrap(),
+            Level::Standard,
+            "only the changes of the branch count"
+        );
+    }
+
+    #[test]
+    fn a_utc_time_gives_its_seconds_since_1970() {
+        assert_eq!(seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(seconds("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(seconds("2026-12-30T16:42:02Z"), Some(1_798_648_922));
+        assert_eq!(seconds("2026-12-30T16:42:02.5Z"), Some(1_798_648_922));
+        assert_eq!(seconds("not a time"), None);
+    }
+}

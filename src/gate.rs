@@ -4,8 +4,8 @@
 //! store, not labels, so the gate reads no labels.
 //!
 //! One merge at a time, and the step [`Step::Update`], make a merge queue: each change merges only
-//! after the checks and the review pass on top of the newest default branch. GitHub has a merge
-//! queue, but it is not offered for private repositories that a personal account owns.
+//! after the checks and the review pass on top of the newest default branch. The README says why
+//! the fab does not use the merge queue of GitHub.
 
 use crate::trust::Level;
 
@@ -47,7 +47,7 @@ pub struct PullRequest {
     pub level: Level,
     /// The newest commit of the pull request.
     pub head: String,
-    /// The commit that the owner approved in a decision, if any. An approval counts only for that
+    /// The commit that the owner approved in a review on the forge, if any. An approval counts only for that
     /// commit: any later commit, also a commit from [`Step::Update`], needs a new approval.
     pub approved: Option<String>,
     /// The seconds since the newest commit of the pull request.
@@ -79,6 +79,9 @@ pub enum Step {
 
 /// The seconds after the newest commit after which a missing result goes to the owner.
 pub const STALE: u64 = 60 * 60;
+
+/// The reason of the step Owner that only an approval of the owner ends.
+pub const NEEDS_APPROVAL: &str = "the change has paths at the trust level protected";
 
 /// Decides the next step for `pr`.
 pub fn step(pr: &PullRequest) -> Step {
@@ -116,7 +119,7 @@ pub fn step(pr: &PullRequest) -> Step {
         return Step::Update;
     }
     if pr.level == Level::Protected && pr.approved.as_deref() != Some(pr.head.as_str()) {
-        return Step::Owner("the change has paths at the trust level protected");
+        return Step::Owner(NEEDS_APPROVAL);
     }
     match pr.mergeable {
         Mergeable::Yes => Step::Merge,
@@ -238,7 +241,7 @@ mod tests {
                 pr.approved = approved.map(str::to_string);
             })
         };
-        let owner = Step::Owner("the change has paths at the trust level protected");
+        let owner = Step::Owner(NEEDS_APPROVAL);
         assert_eq!(protected(None), owner);
         assert_eq!(protected(Some("b")), Step::Merge);
         // An approval of an older commit does not count for the newest commit.
