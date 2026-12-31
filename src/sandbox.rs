@@ -433,13 +433,16 @@ mod tests {
         let dir = sandbox.layout.run(7, 1);
         let out = sandbox.layout.out(7, 1);
         std::fs::create_dir_all(&out).unwrap();
-        // A process with the output directory in its arguments, as the run has.
+        // A process with the output directory in its arguments, as the run has. As the run, it
+        // writes its own process id. Its arguments can read as those of the test until it does.
         let mut process = Command::new("sh")
-            .args(["-c", "sleep 10; true", "run"])
+            .args(["-c", r#"echo $$ > "$0/../pid"; sleep 10; true"#])
             .arg(&out)
             .spawn()
             .unwrap();
-        std::fs::write(dir.join("pid"), format!("{}\n", process.id())).unwrap();
+        while std::fs::read_to_string(dir.join("pid")).map_or(true, |pid| !pid.ends_with('\n')) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         std::fs::write(dir.join("exit"), "").unwrap();
         let state = sandbox.state(&run).unwrap();
         process.kill().unwrap();
