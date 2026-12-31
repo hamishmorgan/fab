@@ -21,4 +21,17 @@ The host needs nix, `gh`, `claude`, and user namespaces for bubblewrap. The tick
 
 The sandbox of a builder gets a new environment, so the builder does not get `GH_TOKEN`.
 
-The loop builds the command `fab` at `~/.local/share/fab/repo/target/release/fab`. Put that directory on `PATH`, and set `FAB_ACTOR=owner`. To give work to the fab, add a task: `fab task add --title "<title>" --body "<goal>"`. To see what the fab does, run `fab task list`, `fab decision list`, and `fab events`. To see it in a web browser, start the UI on the host: `systemd-run --user --unit fab-ui ~/.local/share/fab/repo/target/release/fab ui --repo hamishmorgan/fab`. From another host, open an SSH tunnel to it, `ssh -N -L 7070:127.0.0.1:7070 <host>`, and open `http://localhost:7070/`. The UI runs the code that it started with: to run newer code, stop it with `systemctl --user stop fab-ui`, and start it again. To answer a decision, run `fab decision answer <id> "<answer>"`. To approve a change to a protected path, approve its pull request on GitHub as `FAB_OWNER`. The log is in `journalctl --user -u fab`. Each task has a directory in `~/.local/share/fab/tasks/`, with the clone of the builder, and the prompt, the transcript, and the exit status of each run. To pause the fab, create `~/.local/share/fab/pause`. To stop it, run `systemctl --user stop fab`.
+The loop builds the command `fab` at `~/.local/share/fab/repo/target/release/fab`. Put that directory on `PATH`, and set `FAB_ACTOR=owner`. To give work to the fab, add a task: `fab task add --title "<title>" --body "<goal>"`. To see what the fab does, run `fab task list`, `fab decision list`, and `fab events`. To see it in a web browser, use [the UI](#run-the-ui). To answer a decision, run `fab decision answer <id> "<answer>"`. To approve a change to a protected path, approve its pull request on GitHub as `FAB_OWNER`. The log is in `journalctl --user -u fab`. Each task has a directory in `~/.local/share/fab/tasks/`, with the clone of the builder, and the prompt, the transcript, and the exit status of each run. To pause the fab, create `~/.local/share/fab/pause`. To stop it, run `systemctl --user stop fab`.
+
+## Run the UI
+
+`fab ui` serves web pages about the fab. Run it as a second user service, next to the loop, from the binary that the loop builds:
+
+```sh
+systemd-run --user --unit fab-ui -p Restart=on-failure \
+  ~/.local/share/fab/repo/target/release/fab ui --repo hamishmorgan/fab
+```
+
+From another host, open an SSH tunnel to it, `ssh -N -L 7070:127.0.0.1:7070 <host>`, and open `http://localhost:7070/`.
+
+The UI runs the newest code by itself. When the loop builds a new binary, the UI replaces its own process with the new binary, within a second, with the same arguments. So a merge that adds a version of the store needs no restart: until the next tick brings the store to the new version, each page names the version and the fix. To restart the UI by hand, for example after a change to its arguments, run `systemctl --user restart fab-ui`. To stop it, run `systemctl --user stop fab-ui`. The log is in `journalctl --user -u fab-ui`.
