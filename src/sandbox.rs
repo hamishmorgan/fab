@@ -412,6 +412,10 @@ mod tests {
             token: String::new(),
             model: String::new(),
             timeout: String::new(),
+            author: Author {
+                name: String::new(),
+                email: String::new(),
+            },
         };
         let run = Run {
             id: 1,
