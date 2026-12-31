@@ -1,0 +1,93 @@
+//! The page of a task: its body, its parent and subtasks, its decisions, its session, its pull
+//! request, and its runs.
+
+use super::html::Html;
+use super::{Ui, parts};
+use crate::{Store, decision, session, task};
+use anyhow::Result;
+
+/// The page of task `id`, or none if the task does not exist.
+pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
+    let tasks = task::list(store, task::States::All)?;
+    let Some(t) = tasks.iter().find(|t| t.id == id) else {
+        return Ok(None);
+    };
+    let mut html = Html::new(&ui.token);
+    html.raw("<p>")
+        .text(&format!("State: {}. Added at {}. ", t.state, t.created_at))
+        .link(&format!("/events?subject=task/{id}"), "Events")
+        .raw("</p>\n<div class=\"text\">")
+        .text(&t.body)
+        .raw("</div>\n");
+
+    if let Some(parent) = t.parent.and_then(|p| tasks.iter().find(|o| o.id == p)) {
+        html.raw("<p>Part of ");
+        parts::task_link(&mut html, parent.id, &parent.title);
+        html.raw("</p>\n");
+    }
+    let children: Vec<_> = tasks.iter().filter(|c| c.parent == Some(id)).collect();
+    if !children.is_empty() {
+        html.raw("<h2>Subtasks</h2>\n<ul>");
+        for c in children {
+            html.raw("<li>");
+            parts::task_link(&mut html, c.id, &c.title);
+            html.text(&format!(" ({})", c.state)).raw("</li>");
+        }
+        html.raw("</ul>\n");
+    }
+
+    html.raw("<h2>Decisions</h2>\n");
+    let decisions = decision::for_task(store, id)?;
+    if decisions.is_empty() {
+        html.raw("<p>None.</p>\n");
+    }
+    for d in &decisions {
+        parts::decision(&mut html, d);
+    }
+
+    html.raw("<h2>Session</h2>\n");
+    match session::get(store, id)? {
+        None => {
+            html.raw("<p>None: no builder started.</p>\n");
+        }
+        Some(s) => {
+            html.raw("<table><tr><th>Agent session</th><td>")
+                .text(&s.agent_session)
+                .raw("</td></tr><tr><th>Pull request</th><td>");
+            match s.pr {
+                Some(pr) => html.link(
+                    &format!("https://github.com/{}/pull/{pr}", ui.repo),
+                    &format!("#{pr}"),
+                ),
+                None => html.raw("None"),
+            };
+            html.raw("</td></tr><tr><th>Commit with feedback</th><td>")
+                .text(s.fed_head.as_deref().unwrap_or("None"))
+                .raw("</td></tr><tr><th>Commit asked about</th><td>")
+                .text(s.asked_head.as_deref().unwrap_or("None"))
+                .raw("</td></tr></table>\n");
+        }
+    }
+
+    html.raw("<h2>Runs</h2>\n");
+    let runs = session::runs(store, id)?;
+    if runs.is_empty() {
+        html.raw("<p>None.</p>\n");
+    }
+    html.raw("<table><tr><th>Run</th><th>Reason</th><th>Started</th><th>Ended</th><th>Exit status</th></tr>\n");
+    for run in &runs {
+        html.raw("<tr><td>")
+            .link(&format!("/runs/{}", run.id), &format!("Run {}", run.id))
+            .raw("</td><td>")
+            .text(&run.reason)
+            .raw("</td><td>")
+            .text(&run.started_at)
+            .raw("</td><td>")
+            .text(run.ended_at.as_deref().unwrap_or("Running"))
+            .raw("</td><td>")
+            .text(&run.exit.map_or("None".to_string(), |e| e.to_string()))
+            .raw("</td></tr>\n");
+    }
+    html.raw("</table>\n");
+    Ok(Some(html.page(&format!("Task {id}: {}", t.title))))
+}

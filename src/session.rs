@@ -174,6 +174,27 @@ pub fn open_runs(store: &Store) -> Result<Vec<Run>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// The runs of a task, oldest first.
+pub fn runs(store: &Store, task: i64) -> Result<Vec<Run>> {
+    let mut stmt = store.conn().prepare(&format!(
+        "SELECT {RUN} FROM runs WHERE task = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([task], run_from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// A run, if it exists.
+pub fn run(store: &Store, id: i64) -> Result<Option<Run>> {
+    Ok(store
+        .conn()
+        .query_row(
+            &format!("SELECT {RUN} FROM runs WHERE id = ?1"),
+            [id],
+            run_from_row,
+        )
+        .optional()?)
+}
+
 fn session_from_row(row: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
         task: row.get(0)?,

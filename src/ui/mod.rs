@@ -8,6 +8,7 @@
 mod html;
 mod overview;
 mod parts;
+mod task;
 
 use crate::Store;
 use crate::layout::Layout;
@@ -38,18 +39,25 @@ const HTML: &str = "text/html; charset=utf-8";
 impl Ui {
     /// The answer to a GET request of `url`, a path with an optional query.
     pub fn get(&self, url: &str) -> Response {
-        let (path, _query) = url.split_once('?').unwrap_or((url, ""));
-        let page = |store: &Store| -> Result<Option<Response>> {
-            Ok(match path {
-                "/" => Some(ok(overview::page(self, store)?)),
-                _ => None,
-            })
-        };
-        match Store::open_read_only(&self.store).and_then(|store| page(&store)) {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let store = Store::open_read_only(&self.store);
+        match store.and_then(|store| self.route(&store, path, query)) {
             Ok(Some(response)) => response,
             Ok(None) => self.error(404, "Not found", "The UI has no page at this path."),
             Err(err) => self.error(500, "Error", &format!("{err:#}")),
         }
+    }
+
+    /// The answer for a path, or none if the UI has no page at the path.
+    fn route(&self, store: &Store, path: &str, query: &str) -> Result<Option<Response>> {
+        let _ = query;
+        if path == "/" {
+            return Ok(Some(ok(overview::page(self, store)?)));
+        }
+        if let Some(id) = id(path, "/tasks/") {
+            return Ok(task::page(self, store, id)?.map(ok));
+        }
+        Ok(None)
     }
 
     fn error(&self, status: u16, title: &str, text: &str) -> Response {
@@ -61,6 +69,11 @@ impl Ui {
             body: html.page(title),
         }
     }
+}
+
+/// The id in a path `<prefix><id>`.
+fn id(path: &str, prefix: &str) -> Option<i64> {
+    path.strip_prefix(prefix)?.parse().ok()
 }
 
 fn ok(body: String) -> Response {

@@ -101,3 +101,34 @@ fn the_overview_has_the_open_decisions_the_runs_the_task_tree_and_the_events() {
     let events = at(&page, "run.started");
     assert!(events < page.rfind("task.added").unwrap(), "{page}");
 }
+
+#[test]
+fn the_page_of_a_task_has_its_body_family_decisions_session_pull_request_and_runs() {
+    let mut f = fixture();
+    let parent = f.task("Parent task", "", None);
+    let id = f.task("The task", "The body\nof the task.", Some(parent));
+    let child = f.task("Child task", "", Some(id));
+    let d = f.ask(id, "A question?");
+    decision::answer(&mut f.store, "tester", d, "The answer.").unwrap();
+    session::create(&mut f.store, "fab", id, "a-session").unwrap();
+    session::set(&mut f.store, "fab", id, session::Field::Pr, "12").unwrap();
+    let run = session::start_run(&mut f.store, "fab", id, "fix-checks").unwrap();
+    let page = f.page(&format!("/tasks/{id}"));
+    at(&page, "The body\nof the task.");
+    at(&page, &format!("href=\"/tasks/{parent}\""));
+    at(&page, &format!("href=\"/tasks/{child}\""));
+    at(&page, "A question?");
+    at(&page, "The answer.");
+    at(&page, "a-session");
+    at(&page, "href=\"https://github.com/an-owner/a-repo/pull/12\"");
+    at(&page, &format!("href=\"/runs/{}\"", run.id));
+    at(&page, "fix-checks");
+    at(&page, &format!("href=\"/events?subject=task/{id}\""));
+}
+
+#[test]
+fn a_task_that_does_not_exist_is_not_found() {
+    let f = fixture();
+    assert_eq!(f.ui.get("/tasks/9").status, 404);
+    assert_eq!(f.ui.get("/tasks/x").status, 404);
+}
