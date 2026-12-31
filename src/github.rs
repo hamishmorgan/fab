@@ -3,7 +3,7 @@
 use crate::gate::{self, Mergeable, Outcome, Step};
 use crate::layout::Layout;
 use crate::session::Run;
-use crate::tick::{Forge, Pushed};
+use crate::tick::Forge;
 use crate::trust::{Level, Record};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -140,7 +140,7 @@ impl Forge for GitHub {
         })
     }
 
-    fn push(&self, run: &Run, branch: &str) -> Result<Option<Pushed>> {
+    fn push(&self, run: &Run, branch: &str) -> Result<Option<String>> {
         let bundle = self.layout.out(run.task, run.id).join("change.bundle");
         if !bundle.exists() {
             return Ok(None);
@@ -164,8 +164,10 @@ impl Forge for GitHub {
         let old = git(&mirror, &["rev-parse", "-q", "--verify", &reference])
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
-        if old == head {
-            return Ok(Some(Pushed { head, new: false }));
+        // The branch can be ahead of the builder, for example after an update of the pull request.
+        // A force push would then undo that work.
+        if contains(&mirror, &old, &head) {
+            return Ok(Some(head));
         }
         // The repository is public, and CI finds a secret only after the push. The builder can
         // change the hooks of its clone, so code runs the check here.
@@ -181,7 +183,7 @@ impl Forge for GitHub {
             ],
         )?;
         git(&mirror, &["update-ref", &reference, &head])?;
-        Ok(Some(Pushed { head, new: true }))
+        Ok(Some(head))
     }
 
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64> {
@@ -265,11 +267,10 @@ impl Forge for GitHub {
                 let log = self
                     .gh(&["run", "view", id, "--repo", &self.repo, "--log-failed"])
                     .unwrap_or_else(|e| format!("The log is not available: {e}"));
-                let tail: Vec<&str> = log.lines().rev().take(150).collect();
-                let tail: Vec<&str> = tail.into_iter().rev().collect();
+                let lines: Vec<&str> = log.lines().collect();
+                let tail = lines[lines.len().saturating_sub(150)..].join("\n");
                 Ok(format!(
-                    "## The checks failed\n\nCI checks failed on your pull request. The end of the log of the failed steps:\n\n```text\n{}\n```",
-                    tail.join("\n")
+                    "## The checks failed\n\nCI checks failed on your pull request. The end of the log of the failed steps:\n\n```text\n{tail}\n```"
                 ))
             }
             Step::FixReview => {
@@ -338,6 +339,11 @@ fn no_secrets(repo: &Path, head: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The branch head `old` has the commit `head`: it is the same commit, or a later one.
+fn contains(repo: &Path, old: &str, head: &str) -> bool {
+    !old.is_empty() && git(repo, &["merge-base", "--is-ancestor", head, old]).is_ok()
 }
 
 /// Runs git in `dir`, a repository that code owns.
@@ -423,6 +429,26 @@ mod tests {
             .unwrap()
             .trim()
             .to_string()
+    }
+
+    #[test]
+    fn a_branch_that_is_ahead_contains_the_head_of_the_builder() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        let base = commit(repo, &[("a.md", "a\n")], "base");
+        let builder = commit(repo, &[("a.md", "b\n")], "builder");
+        let update = commit(repo, &[("c.md", "c\n")], "update");
+        assert!(
+            contains(repo, &update, &builder),
+            "an update keeps the commit of the builder"
+        );
+        assert!(contains(repo, &builder, &builder));
+        assert!(
+            !contains(repo, &builder, &update),
+            "a new commit is not in the branch"
+        );
+        assert!(!contains(repo, "", &base), "a new branch contains nothing");
     }
 
     #[test]

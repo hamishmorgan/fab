@@ -11,10 +11,10 @@ struct FakeForge {
     prs: RefCell<HashMap<i64, gate::PullRequest>>,
     /// The head of the newest bundle of each task, which stays until a run makes a new one.
     pushes: RefCell<HashMap<i64, String>>,
-    /// The head of the branch of each task.
-    branches: RefCell<HashMap<i64, String>>,
     /// The next open fails.
     fail_open: std::cell::Cell<bool>,
+    /// The next comment fails.
+    fail_comment: std::cell::Cell<bool>,
     opened: RefCell<Vec<(String, String, String)>>,
     comments: RefCell<Vec<(i64, String)>>,
     updated: RefCell<Vec<i64>>,
@@ -30,13 +30,8 @@ impl Forge for FakeForge {
             pr
         }))
     }
-    fn push(&self, run: &Run, _branch: &str) -> Result<Option<Pushed>> {
-        let Some(head) = self.pushes.borrow().get(&run.task).cloned() else {
-            return Ok(None);
-        };
-        let old = self.branches.borrow_mut().insert(run.task, head.clone());
-        let new = old.as_deref() != Some(head.as_str());
-        Ok(Some(Pushed { head, new }))
+    fn push(&self, run: &Run, _branch: &str) -> Result<Option<String>> {
+        Ok(self.pushes.borrow().get(&run.task).cloned())
     }
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64> {
         if self.fail_open.replace(false) {
@@ -47,6 +42,9 @@ impl Forge for FakeForge {
         Ok(100 + opened.len() as i64)
     }
     fn comment(&self, number: i64, body: &str) -> Result<()> {
+        if self.fail_comment.replace(false) {
+            anyhow::bail!("the forge failed");
+        }
         self.comments.borrow_mut().push((number, body.into()));
         Ok(())
     }
@@ -619,4 +617,30 @@ fn the_same_error_twice_goes_to_the_owner_once() {
     let open = fab.open_decisions();
     assert_eq!(open.len(), 1);
     assert!(open[0].question.contains("the forge failed"));
+}
+
+#[test]
+fn a_report_whose_comment_failed_is_posted_by_the_retry() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(1, Some("h2"), Fab::report("Fixed."));
+    fab.forge.fail_comment.set(true);
+    fab.tick();
+    assert!(fab.forge.comments.borrow().is_empty());
+    fab.tick();
+    let comments = fab.forge.comments.borrow();
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0].1.contains("h2") && comments[0].1.contains("Fixed."));
+}
+
+#[test]
+fn a_run_without_new_commits_posts_no_report() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.tick();
+    fab.end(1, Some("h1"), Fab::report("Nothing to fix."));
+    fab.tick();
+    assert!(fab.forge.comments.borrow().is_empty());
 }

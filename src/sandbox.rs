@@ -2,10 +2,11 @@
 //! on after the tick ends.
 //!
 //! The sandbox makes the host read-only, and hides the home directories of users and of root, and
-//! the runtime directories of users, where keys, tokens, and agent sockets are. Only the clone of the task,
-//! the home of the agent, the output directory of the run, and a private `/tmp` are writable. The
-//! mirror is read-only, so that the builder can fetch the newest default branch. The builder gets
-//! no GitHub credentials. The network is open.
+//! the runtime directories of users, where keys, tokens, and agent sockets are. Of the host, only
+//! the clone of the task, the home of the agent, and the output directory of the run are writable.
+//! `/tmp`, `/home`, `/root`, and `/run/user` are empty and private. The mirror is read-only, so
+//! that the builder can fetch the newest default branch. The builder gets no GitHub credentials.
+//! The network is open.
 //!
 //! `systemd-run --user` could supervise the runs. The fab does not use it, because `setsid` needs no
 //! session bus, and keeps all the state of a run in the directory of the run, where the tick
@@ -193,10 +194,13 @@ echo $? > "$RUN/exit"
             return Ok(RunState::Running);
         };
         // The host can give the id of a lost run to another process. The arguments of the run
-        // have the path of its output directory.
-        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"));
+        // have the path of its output directory. The arguments of a process can briefly read as
+        // empty, for example while it ends, so only other arguments show another process.
+        let proc = PathBuf::from(format!("/proc/{pid}"));
         let path = out.to_string_lossy();
-        if cmdline.is_ok_and(|c| String::from_utf8_lossy(&c).contains(path.as_ref())) {
+        let other = std::fs::read(proc.join("cmdline"))
+            .is_ok_and(|c| !c.is_empty() && !String::from_utf8_lossy(&c).contains(path.as_ref()));
+        if proc.exists() && !other {
             return Ok(RunState::Running);
         }
         // The run can write its exit status and end between the two reads. If it did not, the

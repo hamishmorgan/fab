@@ -1,4 +1,4 @@
-//! The tick: one pass of the controller. It ends the runs that finished, and then takes the next
+//! The tick: one pass of the fab. It ends the runs that finished, and then takes the next
 //! step for each open task. A tick is safe to repeat: each step depends only on the store and on
 //! the state of the forge.
 //!
@@ -21,9 +21,9 @@ pub const ACTOR: &str = "fab";
 pub trait Forge {
     /// The state of a pull request. The tick sets `approved`.
     fn pull_request(&self, number: i64) -> Result<gate::PullRequest>;
-    /// Gets the commits of a run, and pushes them to the branch of the task. Gives none when the
-    /// branch has no commits.
-    fn push(&self, run: &Run, branch: &str) -> Result<Option<Pushed>>;
+    /// Gets the commits of a run, and pushes them to the branch of the task, unless the branch has
+    /// them. Gives the newest commit of the builder, or none when the builder has no commits.
+    fn push(&self, run: &Run, branch: &str) -> Result<Option<String>>;
     /// Opens a pull request, and gives its number.
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64>;
     fn comment(&self, number: i64, body: &str) -> Result<()>;
@@ -33,14 +33,6 @@ pub trait Forge {
     fn merge(&self, number: i64, head: &str) -> Result<()>;
     /// What the builder needs to know to fix the step: a log of the failed checks, or the review.
     fn feedback(&self, number: i64, step: &Step) -> Result<String>;
-}
-
-/// The branch of a task after a push.
-#[derive(Debug)]
-pub struct Pushed {
-    pub head: String,
-    /// The run added commits.
-    pub new: bool,
 }
 
 /// What a run of the builder left.
@@ -346,9 +338,11 @@ fn step(
 }
 
 /// The end of the prompt of each resume.
-const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. If your attempts do not \
-narrow the problem, do not try more of the same: write a decision to $FAB_OUT/decision.json, and stop. \
-Run `git fetch origin` first if you need the newest default branch. Your final message is your report.";
+const RESUME: &str = "First run `git fetch origin`, and merge `origin/$(git branch --show-current)`: code can \
+add commits to your branch on the forge, for example to update it from the default branch. Then fix \
+what this asks, commit, run checks/all.sh, and stop. If your attempts do not narrow the problem, do \
+not try more of the same: write a decision to $FAB_OUT/decision.json, and stop. Your final message \
+is your report.";
 
 /// The option, and the recommendation, to guide a builder that cannot go on alone.
 const GUIDE: &str = "Write guidance: the builder resumes with the answer.";
@@ -440,7 +434,7 @@ fn finish(
     let task = task::show(store, id)?.task;
     let pushed = forge.push(run, &branch(id))?;
     let has_pr = match (&pushed, session.pr) {
-        (Some(pushed), None) => {
+        (Some(head), None) => {
             let body = format!(
                 "## Goal\n\nTask {id}: {}\n\n{}\n\n## Report of the builder\n\n{}\n",
                 task.title,
@@ -449,16 +443,11 @@ fn finish(
             );
             let pr = forge.open(&branch(id), &task.title, &body)?;
             session::set(store, ACTOR, id, Field::Pr, &pr.to_string())?;
-            record(
-                store,
-                id,
-                "pr.opened",
-                json!({"pr": pr, "head": pushed.head}),
-            )?;
+            record(store, id, "pr.opened", json!({"pr": pr, "head": head}))?;
             true
         }
-        (Some(pushed), Some(pr)) if pushed.new => {
-            let head = &pushed.head;
+        // A retry after a failed comment pushes nothing new, so the store says what is reported.
+        (Some(head), Some(pr)) if reported(store, id)?.as_deref() != Some(head.as_str()) => {
             forge.comment(
                 pr,
                 &format!("Report of the builder for {head}:\n\n{}", output.report),
@@ -511,6 +500,18 @@ fn finish(
         )?;
     }
     Ok(())
+}
+
+/// The newest head of a task that the tick reported on its pull request.
+fn reported(store: &Store, task: i64) -> Result<Option<String>> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        after: None,
+    };
+    Ok(event::list(store, &filter)?
+        .iter()
+        .rfind(|e| e.kind == "pr.opened" || e.kind == "pr.pushed")
+        .and_then(|e| e.data["head"].as_str().map(str::to_string)))
 }
 
 fn record(store: &mut Store, task: i64, kind: &str, data: serde_json::Value) -> Result<()> {
