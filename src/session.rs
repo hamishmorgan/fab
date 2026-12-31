@@ -3,12 +3,11 @@
 use crate::{Store, event, task};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Row, params};
-use serde::Serialize;
 use serde_json::json;
 
 /// The agent session that builds a task. Each run starts or resumes it, so the builder keeps its
 /// context from the first run to the merge.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct Session {
     pub task: i64,
     /// The id of the agent session, for a resume.
@@ -39,7 +38,7 @@ impl Field {
 }
 
 /// One start or resume of the agent session of a task.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct Run {
     pub id: i64,
     pub task: i64,

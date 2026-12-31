@@ -301,3 +301,10 @@ fn a_change_without_an_actor_is_an_error() {
     );
     assert_eq!(fab.ok(&["task", "list"]), serde_json::json!([]));
 }
+
+#[test]
+fn the_help_of_the_tick_names_the_token_of_the_builders() {
+    let (ok, help, _) = Fab::new().run(&["tick", "--help"]);
+    assert!(ok);
+    assert!(help.contains("FAB_OAUTH_TOKEN"), "{help}");
+}
