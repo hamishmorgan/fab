@@ -14,5 +14,6 @@ pub mod store;
 pub mod task;
 pub mod tick;
 pub mod trust;
+pub mod ui;
 
 pub use store::Store;

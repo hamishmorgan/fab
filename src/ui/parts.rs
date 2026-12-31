@@ -1,0 +1,80 @@
+//! Parts that several pages show.
+
+use super::html::Html;
+use crate::decision::Decision;
+use crate::event::Event;
+
+/// A link to the page of a task.
+pub fn task_link(html: &mut Html, id: i64, title: &str) {
+    html.link(&format!("/tasks/{id}"), &format!("Task {id}: {title}"));
+}
+
+/// A decision: its question, options, recommendation, and answer.
+pub fn decision(html: &mut Html, d: &Decision) {
+    html.raw("<div class=\"decision\"><h3>")
+        .text(&format!("Decision {}", d.id))
+        .raw("</h3><div class=\"text\">")
+        .text(&d.question)
+        .raw("</div>");
+    if !d.options.is_empty() {
+        html.raw("<p>Options:</p><ul>");
+        for option in &d.options {
+            html.raw("<li>").text(option).raw("</li>");
+        }
+        html.raw("</ul>");
+    }
+    if let Some(recommendation) = &d.recommendation {
+        html.raw("<p>Recommendation: ")
+            .text(recommendation)
+            .raw("</p>");
+    }
+    html.raw("<p>Asked at ").text(&d.created_at);
+    if d.notice {
+        html.raw(". A notice: its answer only closes it");
+    }
+    html.raw(".</p>");
+    match &d.answer {
+        Some(answer) => {
+            html.raw("<p>Answer, at ")
+                .text(d.answered_at.as_deref().unwrap_or_default())
+                .raw(":</p><div class=\"text\">")
+                .text(answer)
+                .raw("</div>");
+        }
+        None => {
+            html.raw("<p>Open: it has no answer. Answer it with <code>fab decision answer ")
+                .text(&d.id.to_string())
+                .raw("</code>.</p>");
+        }
+    }
+    html.raw("</div>\n");
+}
+
+/// A table of events, in the order of `events`.
+pub fn events<'e>(html: &mut Html, events: impl Iterator<Item = &'e Event>) {
+    html.raw("<table><tr><th>Id</th><th>At</th><th>Actor</th><th>Kind</th><th>Subject</th><th>Data</th></tr>\n");
+    for e in events {
+        html.raw("<tr><td>")
+            .text(&e.id.to_string())
+            .raw("</td><td>")
+            .text(&e.at)
+            .raw("</td><td>")
+            .text(&e.actor)
+            .raw("</td><td>")
+            .text(&e.kind)
+            .raw("</td><td>");
+        subject(html, &e.subject);
+        html.raw("</td><td><div class=\"text\">")
+            .text(&e.data.to_string())
+            .raw("</div></td></tr>\n");
+    }
+    html.raw("</table>\n");
+}
+
+/// The subject of an event, as a link to its page when it has one.
+fn subject(html: &mut Html, subject: &str) {
+    match subject.strip_prefix("task/").map(str::parse::<i64>) {
+        Some(Ok(id)) => html.link(&format!("/tasks/{id}"), subject),
+        _ => html.text(subject),
+    };
+}
