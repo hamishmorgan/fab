@@ -64,7 +64,8 @@ impl<'a> Html<'a> {
 const STYLE: &str = "body{font-family:sans-serif;max-width:70em;margin:1em auto;padding:0 1em}\
 nav a{margin-right:1em}pre{white-space:pre-wrap;word-break:break-word;background:#f4f4f4;padding:.5em}\
 table{border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:.2em .5em;text-align:left;vertical-align:top}\
-.text{white-space:pre-wrap;word-break:break-word}details{margin:.3em 0}summary{cursor:pointer}.role{font-weight:bold;margin-top:1em}";
+.text{white-space:pre-wrap;word-break:break-word}details{margin:.3em 0}summary{cursor:pointer}.role{font-weight:bold;margin-top:1em}\
+.note{color:#666;margin:.3em 0}.alert{color:#b00;font-weight:bold}";
 
 /// Escapes text for HTML, in text and in the value of an attribute in quotes.
 fn escape(text: &str) -> String {
