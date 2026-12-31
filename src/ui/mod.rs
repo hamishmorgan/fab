@@ -9,7 +9,9 @@ mod events;
 mod html;
 mod overview;
 mod parts;
+mod run;
 mod task;
+mod transcript;
 
 use crate::Store;
 use crate::layout::Layout;
@@ -56,6 +58,21 @@ impl Ui {
         }
         if let Some(id) = id(path, "/tasks/") {
             return Ok(task::page(self, store, id)?.map(ok));
+        }
+        if let Some(rest) = path.strip_prefix("/runs/") {
+            if let Some(id) = rest
+                .strip_suffix("/transcript.jsonl")
+                .and_then(|id| id.parse().ok())
+            {
+                return Ok(run::raw_transcript(self, store, id)?.map(|body| Response {
+                    status: 200,
+                    content_type: "text/plain; charset=utf-8",
+                    body,
+                }));
+            }
+            if let Ok(id) = rest.parse() {
+                return Ok(run::page(self, store, id)?.map(ok));
+            }
         }
         if path == "/events" {
             let subject = param(query, "subject").filter(|s| !s.is_empty());
