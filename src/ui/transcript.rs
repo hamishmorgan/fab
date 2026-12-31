@@ -57,8 +57,8 @@ fn rate_limit(html: &mut Html, info: &Value) {
         .text(info["rateLimitType"].as_str().unwrap_or("unknown"))
         .text("): ")
         .text(status);
-    if let Some(resets) = info["resetsAt"].as_i64() {
-        html.text(", resets at ").text(&utc(resets));
+    if let Some(resets) = info["resetsAt"].as_f64() {
+        html.text(", resets at ").text(&utc(resets as i64));
     }
     html.raw("</div>\n");
 }
