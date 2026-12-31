@@ -602,10 +602,23 @@ fn the_same_error_twice_goes_to_the_owner_once() {
         fab.forge.fail_open.set(true);
         fab.tick();
     }
-    assert_eq!(fab.failures(), 3);
+    fab.forge.fail_open.set(false);
+    assert_eq!(fab.failures(), 2, "the task waits for the owner after two");
     let open = fab.open_decisions();
     assert_eq!(open.len(), 1);
     assert!(open[0].question.contains("the forge failed"));
+
+    fab.answer_last("Try again.");
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "the answer resumes the builder");
+    assert!(fab.last_prompt().contains("Try again."));
+    fab.end(task, Some("h1"), Fab::report("Again."));
+    fab.tick();
+    assert_eq!(
+        fab.forge.opened.borrow().len(),
+        1,
+        "the commits of the first run open the pull request"
+    );
 }
 
 #[test]

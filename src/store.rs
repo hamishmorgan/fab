@@ -44,10 +44,10 @@ CREATE TRIGGER events_no_delete BEFORE DELETE ON events
   BEGIN SELECT RAISE(ABORT, 'events cannot be deleted'); END;
 "#,
     r#"
--- The actor that answered.
-ALTER TABLE decisions ADD COLUMN answered_by TEXT;
 -- When the tick gave the answer to the builder.
 ALTER TABLE decisions ADD COLUMN delivered_at TEXT;
+-- The answers from before the tick are not for a builder.
+UPDATE decisions SET delivered_at = answered_at WHERE answer IS NOT NULL;
 -- The agent session that builds a task, and its pull request.
 CREATE TABLE sessions (
   task INTEGER PRIMARY KEY REFERENCES tasks (id),

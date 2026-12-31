@@ -115,7 +115,7 @@ pub fn tick(
             Err(err) => Err(err),
         };
         if let Err(err) = result {
-            failed(store, run.task, &err)?;
+            failed(store, run.task, Some(&run), &err)?;
         }
     }
     let running: Vec<i64> = session::open_runs(store)?.iter().map(|r| r.task).collect();
@@ -127,7 +127,7 @@ pub fn tick(
         }
         let id = task.id;
         if let Err(err) = step(store, forge, runner, settings, task, &mut busy, &mut merged) {
-            failed(store, id, &err)?;
+            failed(store, id, None, &err)?;
         }
     }
     Ok(())
@@ -135,7 +135,7 @@ pub fn tick(
 
 /// Records the error of a task. The same error twice in a row goes to the owner, once: the
 /// cause does not go away by itself.
-fn failed(store: &mut Store, task: i64, err: &anyhow::Error) -> Result<()> {
+fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) -> Result<()> {
     let error = format!("{err:#}");
     let filter = event::Filter {
         subject: Some(task::subject(task)),
@@ -149,6 +149,12 @@ fn failed(store: &mut Store, task: i64, err: &anyhow::Error) -> Result<()> {
         .iter()
         .any(|d| d.answer.is_none());
     if again && !open {
+        // A task with an open run gets no answer, so end the run. Its commits are in the bundle
+        // of the next run too.
+        if let Some(run) = run {
+            let report = format!("The tick could not take the output of the run: {error}");
+            session::end_run(store, ACTOR, run, None, &serde_json::Value::Null, &report)?;
+        }
         decision::ask(
             store,
             ACTOR,
@@ -289,7 +295,6 @@ fn step(
         }
         Step::Owner(why) => {
             if session.asked_head.as_deref() != Some(head.as_str()) {
-                let question = format!("Pull request #{pr} waits for the owner: {why}.");
                 if why == gate::NEEDS_APPROVAL {
                     // Only a review by the owner on the forge approves: no answer in the store
                     // proves who gave it. The task does not wait for a decision.
@@ -305,7 +310,9 @@ fn step(
                         store,
                         ACTOR,
                         id,
-                        &format!("{question} How does the builder continue?"),
+                        &format!(
+                            "Pull request #{pr} waits for the owner: {why}. How does the builder continue?"
+                        ),
                         &stuck_options(id),
                         Some(GUIDE),
                     )?;

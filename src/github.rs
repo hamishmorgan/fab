@@ -421,8 +421,9 @@ fn rollup<'a>(pr: &'a Value, typename: &str, key: &str, name: &str) -> Option<&'
         .rfind(|c| c["__typename"] == typename && c[key] == name)
 }
 
-/// The seconds since 1970 of a UTC time such as `2026-12-30T16:42:02Z`. GitHub gives times only in
-/// this form, and the gate needs only an age in seconds, so a crate for dates gives nothing more.
+/// The seconds since 1970 of a UTC time such as `2026-12-30T16:42:02Z`. The crates `time` and
+/// `chrono` could parse it. The fab does not use them: GitHub gives times only in this form, and
+/// the gate needs only an age in seconds.
 fn seconds(time: &str) -> Option<u64> {
     let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
     let mut d = date.split('-').map(|p| p.parse::<i64>());

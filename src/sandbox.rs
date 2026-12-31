@@ -7,6 +7,10 @@
 //! writable. The mirror is read-only, so that the builder can fetch the newest default branch. The
 //! builder gets no GitHub credentials. The network is open.
 //!
+//! A read-only socket still connects, so the sandbox also hides the sockets of Docker, Podman,
+//! and containerd. The host must not give the user of the tick access to other
+//! privileged sockets.
+//!
 //! `systemd-run --user` could supervise the runs. The fab does not use it, because `setsid` needs no
 //! session bus, and keeps all the state of a run in the directory of the run, where the tick
 //! reads it.
@@ -145,6 +149,15 @@ echo $? > "$RUN/exit"
                 "--tmpfs",
                 "/root",
             ])
+            // A read-only socket still connects. A container engine can mount the host, so hide its
+            // sockets.
+            .args(engine_sockets().iter().flat_map(|socket| {
+                [
+                    "--ro-bind".to_string(),
+                    "/dev/null".to_string(),
+                    socket.display().to_string(),
+                ]
+            }))
             // The home of the user of the tick holds the credentials of the forge. Hide it before the
             // binds, which can be in it.
             .args(
@@ -215,6 +228,22 @@ echo $? > "$RUN/exit"
         // host lost the run.
         ended(exit().flatten())
     }
+}
+
+/// The real paths of the sockets of container engines on the host.
+fn engine_sockets() -> Vec<PathBuf> {
+    let mut sockets: Vec<PathBuf> = [
+        "/run/docker.sock",
+        "/var/run/docker.sock",
+        "/run/podman/podman.sock",
+        "/run/containerd/containerd.sock",
+    ]
+    .iter()
+    .filter_map(|path| Path::new(path).canonicalize().ok())
+    .collect();
+    sockets.sort();
+    sockets.dedup();
+    sockets
 }
 
 /// The real path of a home directory that the fixed mounts of the sandbox do not hide.

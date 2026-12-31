@@ -20,12 +20,10 @@ pub struct Decision {
     pub answered_at: Option<String>,
     /// When the tick gave the answer to the builder.
     pub delivered_at: Option<String>,
-    /// The actor that answered.
-    pub answered_by: Option<String>,
 }
 
 const COLUMNS: &str = "id, task, question, options, recommendation, answer, created_at, \
-     answered_at, delivered_at, answered_by";
+     answered_at, delivered_at";
 
 /// Asks a question for a task.
 pub fn ask(
@@ -61,8 +59,8 @@ pub fn answer(store: &mut Store, actor: &str, id: i64, answer: &str) -> Result<D
             bail!("decision {id} already has an answer");
         }
         tx.execute(
-            "UPDATE decisions SET answer = ?2, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), answered_by = ?3 WHERE id = ?1",
-            params![id, answer, actor],
+            "UPDATE decisions SET answer = ?2, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+            params![id, answer],
         )?;
         event::record(tx, actor, "decision.answered", &subject(id), &json!({"answer": answer}))?;
         get_in(tx, id)
@@ -127,6 +125,5 @@ fn from_row(row: &Row) -> rusqlite::Result<Decision> {
         created_at: row.get(6)?,
         answered_at: row.get(7)?,
         delivered_at: row.get(8)?,
-        answered_by: row.get(9)?,
     })
 }
