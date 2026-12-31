@@ -455,9 +455,20 @@ fn finish(
     };
     session::end_run(store, ACTOR, run, exit, &output.usage, &output.report)?;
     let actor = format!("builder/task-{id}");
+    // A resumed builder can write the tasks of its earlier runs again, so an open subtask with
+    // the same title is not added again.
+    let mut open: Vec<String> = task::list(store, task::States::Open)?
+        .into_iter()
+        .filter(|t| t.parent == Some(id))
+        .map(|t| t.title)
+        .collect();
     let mut added = Vec::new();
     for new in &output.tasks {
+        if open.contains(&new.title) {
+            continue;
+        }
         added.push(task::add(store, &actor, &new.title, &new.body, Some(id))?.id);
+        open.push(new.title.clone());
     }
     if let Some(d) = &output.decision {
         decision::ask(store, &actor, id, d)?;
