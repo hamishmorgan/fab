@@ -184,3 +184,12 @@ fn each_change_of_a_routine_records_an_event() {
     ];
     assert_eq!(kinds, expected);
 }
+
+#[test]
+fn a_schedule_whose_next_fire_is_past_the_end_of_time_does_not_fire_again() {
+    let (_dir, mut store) = store();
+    let every = Trigger::Every(parse_every("9223372036854774807s").unwrap());
+    add(&mut store, "owner", "Never again", "", &every).unwrap();
+    assert_eq!(fire_and_finish(&mut store, T), 1);
+    assert_eq!(fire_and_finish(&mut store, T + HOUR), 0);
+}

@@ -146,9 +146,11 @@ pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
                 return Ok(None);
             }
             // A missed schedule fires once, and its next interval counts from this fire.
-            let data = match (routine.every, &routine.event) {
+            let mut data = match (routine.every, &routine.event) {
                 (Some(every), _) => {
-                    if routine.fired_at.is_some_and(|at| now < at + every) {
+                    // A next fire past the end of time never comes.
+                    let waits = |at: i64| at.checked_add(every).is_none_or(|due| now < due);
+                    if routine.fired_at.is_some_and(waits) {
                         return Ok(None);
                     }
                     tx.execute(
@@ -169,7 +171,7 @@ pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
                 }
                 (None, None) => bail!("routine {} has no trigger", routine.id),
             };
-            let actor = actor(routine.id);
+            let actor = subject(routine.id);
             let task = task::insert(
                 tx,
                 &actor,
@@ -178,7 +180,6 @@ pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
                 None,
                 Some(routine.id),
             )?;
-            let mut data = data;
             data["task"] = json!(task.id);
             event::record(tx, &actor, "routine.fired", &subject(routine.id), &data)?;
             Ok(Some(task.id))
@@ -208,11 +209,7 @@ fn next_event(tx: &Transaction, kind: &str, seen: i64) -> Result<Option<i64>> {
     )?)
 }
 
-/// The actor of the tasks that a routine adds.
-pub fn actor(id: i64) -> String {
-    format!("routine/{id}")
-}
-
+/// The subject of the events of a routine, and the actor of the tasks that it adds.
 pub(crate) fn subject(id: i64) -> String {
     format!("routine/{id}")
 }
