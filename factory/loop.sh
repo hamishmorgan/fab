@@ -16,12 +16,15 @@ mkdir -p "$home"
 while true; do
   if [[ -e "$home/pause" ]]; then
     echo "$(date -Is) paused: $home/pause exists"
-  elif git fetch -q origin && git checkout -q -f --detach origin/main \
-    && cargo build -q --release --locked; then
+  elif ! git fetch -q origin; then
+    echo "$(date -Is) could not fetch the newest code"
+  elif ! git checkout -q -f --detach origin/main; then
+    echo "$(date -Is) could not check out the newest code"
+  elif ! cargo build -q --release --locked; then
+    echo "$(date -Is) could not build the newest code"
+  else
     target/release/fab tick --repo "${FAB_REPO:-hamishmorgan/fab}" \
       || echo "$(date -Is) the tick failed with exit status $?"
-  else
-    echo "$(date -Is) could not build the newest code"
   fi
   sleep "${FAB_INTERVAL:-60}"
 done
