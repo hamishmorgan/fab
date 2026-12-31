@@ -20,10 +20,12 @@ pub struct Decision {
     pub answered_at: Option<String>,
     /// When the tick gave the answer to the builder.
     pub delivered_at: Option<String>,
+    /// The answer only closes the decision, and goes to no builder.
+    pub notice: bool,
 }
 
 const COLUMNS: &str = "id, task, question, options, recommendation, answer, created_at, \
-     answered_at, delivered_at";
+     answered_at, delivered_at, notice";
 
 /// Asks a question for a task.
 pub fn ask(
@@ -34,11 +36,42 @@ pub fn ask(
     options: &[String],
     recommendation: Option<&str>,
 ) -> Result<Decision> {
+    insert(store, actor, task, question, options, recommendation, false)
+}
+
+/// Tells the owner something that the owner does outside the store, as a decision whose answer only
+/// closes it.
+pub(crate) fn notify(
+    store: &mut Store,
+    actor: &str,
+    task: i64,
+    text: &str,
+    options: &[String],
+) -> Result<Decision> {
+    insert(store, actor, task, text, options, None, true)
+}
+
+fn insert(
+    store: &mut Store,
+    actor: &str,
+    task: i64,
+    question: &str,
+    options: &[String],
+    recommendation: Option<&str>,
+    notice: bool,
+) -> Result<Decision> {
     store.change(|tx| {
         task::get_in(tx, task)?;
         tx.execute(
-            "INSERT INTO decisions (task, question, options, recommendation) VALUES (?1, ?2, ?3, ?4)",
-            params![task, question, serde_json::to_string(options)?, recommendation],
+            "INSERT INTO decisions (task, question, options, recommendation, notice)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                task,
+                question,
+                serde_json::to_string(options)?,
+                recommendation,
+                notice
+            ],
         )?;
         let decision = get_in(tx, tx.last_insert_rowid())?;
         event::record(
@@ -46,7 +79,8 @@ pub fn ask(
             actor,
             "decision.asked",
             &subject(decision.id),
-            &json!({"task": task, "question": question, "options": options, "recommendation": recommendation}),
+            &json!({"task": task, "question": question, "options": options,
+                    "recommendation": recommendation, "notice": notice}),
         )?;
         Ok(decision)
     })
@@ -125,5 +159,6 @@ fn from_row(row: &Row) -> rusqlite::Result<Decision> {
         created_at: row.get(6)?,
         answered_at: row.get(7)?,
         delivered_at: row.get(8)?,
+        notice: row.get(9)?,
     })
 }

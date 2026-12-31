@@ -44,6 +44,8 @@ CREATE TRIGGER events_no_delete BEFORE DELETE ON events
   BEGIN SELECT RAISE(ABORT, 'events cannot be deleted'); END;
 "#,
     r#"
+-- A notice: its answer only closes it, and goes to no builder.
+ALTER TABLE decisions ADD COLUMN notice INTEGER NOT NULL DEFAULT 0;
 -- When the tick gave the answer to the builder.
 ALTER TABLE decisions ADD COLUMN delivered_at TEXT;
 -- The answers from before the tick are not for a builder.

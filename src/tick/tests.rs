@@ -85,12 +85,17 @@ struct FakeRunner {
     ended: RefCell<HashMap<i64, (Option<i64>, Output)>>,
     /// The next start fails.
     fail_start: std::cell::Cell<bool>,
+    /// Each start fails.
+    break_start: std::cell::Cell<bool>,
 }
 
 impl Runner for FakeRunner {
     fn start(&self, run: &Run, _agent_session: &str, resume: bool, prompt: &str) -> Result<()> {
         if self.fail_start.replace(false) {
             anyhow::bail!("the sandbox failed");
+        }
+        if self.break_start.get() {
+            anyhow::bail!("the sandbox is broken");
         }
         self.started.borrow_mut().push(Started {
             run: run.id,
@@ -674,7 +679,9 @@ fn a_refused_review_request_leaves_the_change_waiting() {
         fab.tick();
     }
     assert_eq!(fab.failures(), 0);
-    assert!(fab.open_decisions().is_empty());
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "a notice tells the owner");
+    assert!(open[0].notice);
     assert_eq!(
         *fab.forge.review_requests.borrow(),
         vec![101],
@@ -682,4 +689,29 @@ fn a_refused_review_request_leaves_the_change_waiting() {
     );
     assert_eq!(fab.starts(), 1);
     assert!(fab.forge.merged.borrow().is_empty());
+
+    fab.answer_last("ok");
+    fab.tick();
+    assert_eq!(fab.starts(), 1, "the answer of a notice resumes no builder");
+    assert!(
+        fab.open_decisions().is_empty(),
+        "and the tick does not ask again"
+    );
+    fab.forge.prs.borrow_mut().get_mut(&101).unwrap().approved = Some("h1".into());
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+}
+
+#[test]
+fn a_start_that_fails_each_time_goes_to_the_owner_once() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.runner.break_start.set(true);
+    for _ in 0..4 {
+        fab.tick();
+    }
+    assert_eq!(fab.failures(), 2, "the tick stops trying after two");
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert!(open[0].question.contains("the sandbox is broken"));
 }

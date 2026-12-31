@@ -141,8 +141,10 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
         subject: Some(task::subject(task)),
         after: None,
     };
+    // A failed start records the start and the end of its run, so look past them.
     let again = event::list(store, &filter)?
-        .last()
+        .iter()
+        .rfind(|e| e.kind != "run.started" && e.kind != "run.ended")
         .is_some_and(|e| e.kind == "tick.failed" && e.data["error"] == error.as_str());
     record(store, task, "tick.failed", json!({"error": error}))?;
     let open = decision::for_task(store, task)?
@@ -184,10 +186,15 @@ fn step(
     if decisions.iter().any(|d| d.answer.is_none()) {
         return Ok(());
     }
-    let answers: Vec<_> = decisions
-        .iter()
-        .filter(|d| d.delivered_at.is_none())
-        .collect();
+    let mut answers = Vec::new();
+    for d in decisions.iter().filter(|d| d.delivered_at.is_none()) {
+        if d.notice {
+            // The answer of a notice goes to no builder.
+            decision::deliver(store, ACTOR, d.id)?;
+        } else {
+            answers.push(d);
+        }
+    }
     let session = session::get(store, id)?;
     if !answers.is_empty() {
         if *busy >= settings.slots {
@@ -307,6 +314,21 @@ fn step(
                         "pr.review_requested",
                         json!({"pr": pr, "head": head, "refused": refused}),
                     )?;
+                    if refused.is_some() {
+                        // GitHub does not tell the owner, so the store does.
+                        decision::notify(
+                            store,
+                            ACTOR,
+                            id,
+                            &format!(
+                                "Pull request #{pr} changes protected paths, and waits for a review that approves commit {head}. GitHub refused to ask you for the review. An answer here does not approve: it only closes this notice."
+                            ),
+                            &[
+                                "Approve the pull request on GitHub, from an account that is not its author.".to_string(),
+                                drop_task(id),
+                            ],
+                        )?;
+                    }
                 } else {
                     decision::ask(
                         store,
