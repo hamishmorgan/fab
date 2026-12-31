@@ -14,7 +14,7 @@ pub fn page(ui: &Ui, store: &Store, subject: Option<String>) -> Result<String> {
     .raw("\" placeholder=\"task/1\"></label> <button>Filter</button></form>\n");
     let filter = event::Filter {
         subject,
-        after: None,
+        ..Default::default()
     };
     parts::events(&mut html, event::list(store, &filter)?.iter().rev());
     Ok(html.page("Events"))

@@ -61,10 +61,7 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
 
     html.raw("<h2>Newest events</h2>\n<p>");
     html.link("/events", "All events").raw("</p>\n");
-    let all = event::Filter {
-        subject: None,
-        after: None,
-    };
+    let all = event::Filter::default();
     parts::events(
         &mut html,
         event::list(store, &all)?.iter().rev().take(EVENTS),
