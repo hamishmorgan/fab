@@ -1,7 +1,7 @@
 //! Tests of the pages of the UI, on a store in a temporary directory.
 
 use super::*;
-use crate::{decision, session, task};
+use crate::{decision, routine, session, task};
 
 const TOKEN: &str = "TOKEN-VALUE";
 
@@ -144,6 +144,100 @@ fn a_task_that_does_not_exist_is_not_found() {
     assert_eq!(f.ui.get("/tasks/x").status, 404);
 }
 
+impl Fixture {
+    fn routine(&mut self, title: &str, body: &str, trigger: routine::Trigger) -> i64 {
+        routine::add(&mut self.store, "tester", title, body, &trigger)
+            .unwrap()
+            .id
+    }
+
+    /// Fires the routines that are due, and gives the tasks that they added.
+    fn fire(&mut self) -> Vec<i64> {
+        routine::fire(&mut self.store, 1_000_000).unwrap()
+    }
+}
+
+#[test]
+fn the_routines_page_lists_the_routines_with_their_triggers_and_states() {
+    let mut f = fixture();
+    let daily = f.routine("Daily routine", "", routine::Trigger::Every(86400));
+    let merged = f.routine(
+        "Merged routine",
+        "",
+        routine::Trigger::Event("pr.merged".into()),
+    );
+    routine::stop(&mut f.store, "tester", merged).unwrap();
+    let page = f.page("/routines");
+    let first = at(&page, &format!("href=\"/routines/{daily}\""));
+    let second = at(&page, &format!("href=\"/routines/{merged}\""));
+    assert!(first < second, "{page}");
+    at(&page, "Daily routine");
+    at(&page, "Every 1d");
+    at(&page, "On each event pr.merged");
+    at(&page, "stopped");
+    // The menu of each page links to the routines.
+    at(&f.page("/"), "href=\"/routines\"");
+}
+
+#[test]
+fn the_routines_page_says_when_there_are_no_routines() {
+    let f = fixture();
+    at(&f.page("/routines"), "None.");
+}
+
+#[test]
+fn the_page_of_a_routine_has_its_body_trigger_tasks_and_events() {
+    let mut f = fixture();
+    let id = f.routine(
+        "The routine",
+        "The body\nof the routine.",
+        routine::Trigger::Every(90),
+    );
+    let other = f.routine("Other routine", "", routine::Trigger::Every(60));
+    routine::stop(&mut f.store, "tester", other).unwrap();
+    let task = f.fire()[0];
+    let page = f.page(&format!("/routines/{id}"));
+    at(&page, "The routine");
+    at(&page, "The body\nof the routine.");
+    at(&page, "Every 90s");
+    at(&page, "active");
+    at(&page, &format!("href=\"/tasks/{task}\""));
+    at(&page, "routine.fired");
+    at(&page, "routine.added");
+    // Only the events of this routine.
+    assert!(!page.contains("routine.stopped"), "{page}");
+    at(&page, &format!("href=\"/events?subject=routine%2F{id}\""));
+}
+
+#[test]
+fn a_routine_that_does_not_exist_is_not_found() {
+    let f = fixture();
+    assert_eq!(f.ui.get("/routines/9").status, 404);
+    assert_eq!(f.ui.get("/routines/x").status, 404);
+}
+
+#[test]
+fn the_page_of_a_task_from_a_routine_links_to_the_routine() {
+    let mut f = fixture();
+    let id = f.routine("The routine", "", routine::Trigger::Every(60));
+    let task = f.fire()[0];
+    let page = f.page(&format!("/tasks/{task}"));
+    at(&page, &format!("href=\"/routines/{id}\""));
+    let other = f.task("Other task", "", None);
+    let page = f.page(&format!("/tasks/{other}"));
+    assert!(!page.contains("href=\"/routines/"), "{page}");
+}
+
+#[test]
+fn an_event_about_a_routine_links_to_the_routine() {
+    let mut f = fixture();
+    let id = f.routine("The routine", "", routine::Trigger::Every(60));
+    at(
+        &f.page("/events"),
+        &format!("href=\"/routines/{id}\">routine/{id}<"),
+    );
+}
+
 #[test]
 fn the_events_page_has_the_events_newest_first_and_a_filter_by_subject() {
     let mut f = fixture();
@@ -272,8 +366,11 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
     let (task, run) = f.ended_run(text, &transcript, text);
     let child = f.task(text, text, Some(task));
     f.ask(child, text);
+    let routine = f.routine(text, text, routine::Trigger::Event(text.into()));
     let pages = [
         "/",
+        "/routines",
+        &format!("/routines/{routine}"),
         &format!("/tasks/{task}"),
         &format!("/tasks/{child}"),
         &format!("/runs/{run}"),
