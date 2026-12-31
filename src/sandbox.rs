@@ -199,14 +199,16 @@ echo $? > "$RUN/exit"
     fn state(&self, run: &Run) -> Result<RunState> {
         let dir = self.layout.run(run.task, run.id);
         let out = self.layout.out(run.task, run.id);
+        // The run makes the file of its exit status before it writes the status, so a file that
+        // does not parse is not written yet.
         let exit = || {
             std::fs::read_to_string(dir.join("exit"))
                 .ok()
-                .map(|exit| exit.trim().parse().ok())
+                .and_then(|exit| exit.trim().parse().ok())
         };
         let ended = |exit| Ok(RunState::Ended(exit, output(&dir, &out, &self.token)));
         if let Some(exit) = exit() {
-            return ended(exit);
+            return ended(Some(exit));
         }
         let pid = std::fs::read_to_string(dir.join("pid")).unwrap_or_default();
         let Ok(pid) = pid.trim().parse::<u32>() else {
@@ -225,7 +227,7 @@ echo $? > "$RUN/exit"
         }
         // The run can write its exit status and end between the two reads. If it did not, the
         // host lost the run.
-        ended(exit().flatten())
+        ended(exit())
     }
 }
 
@@ -374,6 +376,45 @@ mod tests {
         assert_eq!(output.report, "The token is [the token of the agent].");
         assert_eq!(output.tasks[0].title, "[the token of the agent]");
         assert!(!output.tasks[0].body.contains("TOKEN-VALUE"));
+    }
+
+    /// The run makes its exit file, and then writes the status into it. Between the two, the file
+    /// is empty, and the run is still running.
+    #[test]
+    fn a_run_with_an_empty_exit_file_is_running() {
+        let root = tempfile::tempdir().unwrap();
+        let sandbox = Sandbox {
+            layout: Layout {
+                home: root.path().to_path_buf(),
+            },
+            agent: PathBuf::new(),
+            token: String::new(),
+            model: String::new(),
+            timeout: String::new(),
+        };
+        let run = Run {
+            id: 1,
+            task: 7,
+            reason: "start".into(),
+            started_at: String::new(),
+            ended_at: None,
+            exit: None,
+        };
+        let dir = sandbox.layout.run(7, 1);
+        let out = sandbox.layout.out(7, 1);
+        std::fs::create_dir_all(&out).unwrap();
+        // A process with the output directory in its arguments, as the run has.
+        let mut process = Command::new("sh")
+            .args(["-c", "sleep 10; true", "run"])
+            .arg(&out)
+            .spawn()
+            .unwrap();
+        std::fs::write(dir.join("pid"), format!("{}\n", process.id())).unwrap();
+        std::fs::write(dir.join("exit"), "").unwrap();
+        let state = sandbox.state(&run).unwrap();
+        process.kill().unwrap();
+        process.wait().unwrap();
+        assert!(matches!(state, RunState::Running), "{state:?}");
     }
 
     #[test]
