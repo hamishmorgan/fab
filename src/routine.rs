@@ -1,0 +1,253 @@
+//! Routines: templates for tasks that the tick adds by itself, on a schedule or on an event.
+//!
+//! A routine does not add a task while the last task that it added is open. The owner and
+//! overseers manage routines with the command `fab`. A builder only adds tasks.
+
+use crate::{Store, event, task, task::Task};
+use anyhow::{Context, Result, bail};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
+use serde::Serialize;
+use serde_json::json;
+
+/// A template for a task, and the trigger that adds it.
+#[derive(Debug, Serialize)]
+pub struct Routine {
+    pub id: i64,
+    /// The title of each task that the routine adds.
+    pub title: String,
+    /// The body of each task that the routine adds.
+    pub body: String,
+    /// A schedule: the routine fires every this number of seconds.
+    pub every: Option<i64>,
+    /// An event trigger: the routine fires once for each new event of this kind.
+    pub event: Option<String>,
+    /// `active` or `stopped`.
+    pub state: String,
+    /// The time of the tick that last fired the schedule, in seconds since 1970.
+    pub fired_at: Option<i64>,
+    /// The id of the newest event that the event trigger took or skipped.
+    pub seen: i64,
+    pub created_at: String,
+}
+
+/// What fires a routine.
+#[derive(Debug, Clone)]
+pub enum Trigger {
+    /// Every this number of seconds.
+    Every(u64),
+    /// Once for each new event of this kind.
+    Event(String),
+}
+
+/// A routine, and the tasks that it added.
+#[derive(Debug, Serialize)]
+pub struct Details {
+    pub routine: Routine,
+    pub tasks: Vec<Task>,
+}
+
+const COLUMNS: &str = "id, title, body, every, event, state, fired_at, seen, created_at";
+
+/// Reads an interval in a short form, such as `90s`, `30m`, `6h`, or `1d`, as seconds.
+pub fn parse_every(text: &str) -> Result<u64> {
+    let bad = || format!("{text:?} is not an interval such as 30m, 6h, or 1d");
+    let unit = text.chars().last().with_context(bad)?;
+    let scale = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86400,
+        _ => bail!(bad()),
+    };
+    let count: u64 = text[..text.len() - 1].parse().ok().with_context(bad)?;
+    anyhow::ensure!(count > 0, bad());
+    count.checked_mul(scale).with_context(bad)
+}
+
+/// Adds an active routine. An event trigger takes only the events that come after it.
+pub fn add(
+    store: &mut Store,
+    actor: &str,
+    title: &str,
+    body: &str,
+    trigger: &Trigger,
+) -> Result<Routine> {
+    let (every, kind) = match trigger {
+        Trigger::Every(seconds) => (Some(i64::try_from(*seconds)?), None),
+        Trigger::Event(kind) => (None, Some(kind.as_str())),
+    };
+    store.change(|tx| {
+        tx.execute(
+            "INSERT INTO routines (title, body, every, event) VALUES (?1, ?2, ?3, ?4)",
+            params![title, body, every, kind],
+        )?;
+        let id = tx.last_insert_rowid();
+        let data = json!({"title": title, "body": body, "every": every, "event": kind});
+        event::record(tx, actor, "routine.added", &subject(id), &data)?;
+        skip_old_events(tx, id)?;
+        get_in(tx, id)
+    })
+}
+
+/// The routines, oldest first.
+pub fn list(store: &Store) -> Result<Vec<Routine>> {
+    let mut stmt = store
+        .conn()
+        .prepare(&format!("SELECT {COLUMNS} FROM routines ORDER BY id"))?;
+    let rows = stmt.query_map([], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Shows a routine and the tasks that it added.
+pub fn show(store: &Store, id: i64) -> Result<Details> {
+    let routine = get_in(store.conn(), id)?;
+    let tasks = task::list(store, task::States::All)?
+        .into_iter()
+        .filter(|t| t.routine == Some(id))
+        .collect();
+    Ok(Details { routine, tasks })
+}
+
+/// Stops an active routine: it does not fire until it starts again.
+pub fn stop(store: &mut Store, actor: &str, id: i64) -> Result<Routine> {
+    store.change(|tx| {
+        if get_in(tx, id)?.state != "active" {
+            bail!("routine {id} is not active");
+        }
+        tx.execute("UPDATE routines SET state = 'stopped' WHERE id = ?1", [id])?;
+        event::record(tx, actor, "routine.stopped", &subject(id), &json!({}))?;
+        get_in(tx, id)
+    })
+}
+
+/// Starts a stopped routine again. An event trigger skips the events from while it was stopped.
+pub fn start(store: &mut Store, actor: &str, id: i64) -> Result<Routine> {
+    store.change(|tx| {
+        if get_in(tx, id)?.state != "stopped" {
+            bail!("routine {id} is not stopped");
+        }
+        tx.execute("UPDATE routines SET state = 'active' WHERE id = ?1", [id])?;
+        event::record(tx, actor, "routine.started", &subject(id), &json!({}))?;
+        skip_old_events(tx, id)?;
+        get_in(tx, id)
+    })
+}
+
+/// Fires each active routine that is due, at the time `now` of the tick, and gives the tasks that
+/// the routines added.
+pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
+    let now = i64::try_from(now)?;
+    let mut added = Vec::new();
+    for id in list(store)?.iter().map(|r| r.id) {
+        let task = store.change(|tx| {
+            // Read the routine in the transaction, so that a change at the same time counts.
+            let routine = get_in(tx, id)?;
+            if routine.state != "active" || last_task_is_open(tx, id)? {
+                return Ok(None);
+            }
+            // A missed schedule fires once, and its next interval counts from this fire.
+            let data = match (routine.every, &routine.event) {
+                (Some(every), _) => {
+                    if routine.fired_at.is_some_and(|at| now < at + every) {
+                        return Ok(None);
+                    }
+                    tx.execute(
+                        "UPDATE routines SET fired_at = ?1 WHERE id = ?2",
+                        params![now, routine.id],
+                    )?;
+                    json!({"at": now})
+                }
+                (None, Some(kind)) => {
+                    let Some(event) = next_event(tx, kind, routine.seen)? else {
+                        return Ok(None);
+                    };
+                    tx.execute(
+                        "UPDATE routines SET seen = ?1 WHERE id = ?2",
+                        params![event, routine.id],
+                    )?;
+                    json!({"event": event})
+                }
+                (None, None) => bail!("routine {} has no trigger", routine.id),
+            };
+            let actor = actor(routine.id);
+            let task = task::insert(
+                tx,
+                &actor,
+                &routine.title,
+                &routine.body,
+                None,
+                Some(routine.id),
+            )?;
+            let mut data = data;
+            data["task"] = json!(task.id);
+            event::record(tx, &actor, "routine.fired", &subject(routine.id), &data)?;
+            Ok(Some(task.id))
+        })?;
+        added.extend(task);
+    }
+    Ok(added)
+}
+
+fn last_task_is_open(tx: &Transaction, routine: i64) -> Result<bool> {
+    let state: Option<String> = tx
+        .query_row(
+            "SELECT state FROM tasks WHERE routine = ?1 ORDER BY id DESC LIMIT 1",
+            [routine],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(state.as_deref() == Some("open"))
+}
+
+/// The id of the oldest event of `kind` after the event `seen`.
+fn next_event(tx: &Transaction, kind: &str, seen: i64) -> Result<Option<i64>> {
+    Ok(tx.query_row(
+        "SELECT min(id) FROM events WHERE kind = ?1 AND id > ?2",
+        params![kind, seen],
+        |row| row.get(0),
+    )?)
+}
+
+/// The actor of the tasks that a routine adds.
+pub fn actor(id: i64) -> String {
+    format!("routine/{id}")
+}
+
+pub(crate) fn subject(id: i64) -> String {
+    format!("routine/{id}")
+}
+
+fn skip_old_events(tx: &Transaction, id: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE routines SET seen = (SELECT coalesce(max(id), 0) FROM events) WHERE id = ?1",
+        [id],
+    )?;
+    Ok(())
+}
+
+fn get_in(conn: &rusqlite::Connection, id: i64) -> Result<Routine> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM routines WHERE id = ?1"),
+        [id],
+        from_row,
+    )
+    .optional()?
+    .with_context(|| format!("routine {id} does not exist"))
+}
+
+fn from_row(row: &Row) -> rusqlite::Result<Routine> {
+    Ok(Routine {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        body: row.get(2)?,
+        every: row.get(3)?,
+        event: row.get(4)?,
+        state: row.get(5)?,
+        fired_at: row.get(6)?,
+        seen: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
+#[cfg(test)]
+mod tests;

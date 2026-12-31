@@ -920,3 +920,28 @@ fn a_later_stop_at_the_usage_limit_with_an_earlier_reset_does_not_end_the_pause(
     fab.tick();
     assert_eq!(fab.starts(), 4);
 }
+
+#[test]
+fn the_tick_fires_the_routines_before_it_starts_runs() {
+    let mut fab = Fab::new();
+    let every = crate::routine::Trigger::Every(3600);
+    crate::routine::add(&mut fab.store, "owner", "Look", "Look at it.", &every).unwrap();
+    fab.tick();
+    let tasks = task::list(&fab.store, task::States::Open).unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].routine, Some(1));
+    assert_eq!(fab.starts(), 1);
+    assert!(fab.last_prompt().contains("## Task 1: Look\n\nLook at it."));
+    // The time of the tick decides when a schedule is due.
+    task::done(&mut fab.store, "owner", 1).unwrap();
+    fab.now += 3599;
+    fab.tick();
+    assert!(
+        task::list(&fab.store, task::States::Open)
+            .unwrap()
+            .is_empty()
+    );
+    fab.now += 1;
+    fab.tick();
+    assert_eq!(task::list(&fab.store, task::States::Open).unwrap().len(), 1);
+}

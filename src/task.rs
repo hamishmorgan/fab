@@ -2,7 +2,7 @@
 
 use crate::{Store, decision, decision::Decision, event};
 use anyhow::{Context, Result, bail};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 use serde_json::json;
 
@@ -18,6 +18,8 @@ pub struct Task {
     /// `open` or `done`.
     pub state: String,
     pub created_at: String,
+    /// The routine that added the task.
+    pub routine: Option<i64>,
 }
 
 /// A task, and the decisions that it asked for.
@@ -35,7 +37,7 @@ pub enum States {
     All,
 }
 
-const COLUMNS: &str = "id, parent, title, body, state, created_at";
+const COLUMNS: &str = "id, parent, title, body, state, created_at, routine";
 
 /// Adds an open task.
 pub fn add(
@@ -49,20 +51,30 @@ pub fn add(
         if let Some(parent) = parent {
             get_in(tx, parent)?;
         }
-        tx.execute(
-            "INSERT INTO tasks (parent, title, body) VALUES (?1, ?2, ?3)",
-            params![parent, title, body],
-        )?;
-        let task = get_in(tx, tx.last_insert_rowid())?;
-        event::record(
-            tx,
-            actor,
-            "task.added",
-            &subject(task.id),
-            &json!({"title": title, "body": body, "parent": parent}),
-        )?;
-        Ok(task)
+        insert(tx, actor, title, body, parent, None)
     })
+}
+
+/// Adds an open task in a transaction. A task from a routine gives the routine.
+pub(crate) fn insert(
+    tx: &Transaction,
+    actor: &str,
+    title: &str,
+    body: &str,
+    parent: Option<i64>,
+    routine: Option<i64>,
+) -> Result<Task> {
+    tx.execute(
+        "INSERT INTO tasks (parent, title, body, routine) VALUES (?1, ?2, ?3, ?4)",
+        params![parent, title, body, routine],
+    )?;
+    let task = get_in(tx, tx.last_insert_rowid())?;
+    let mut data = json!({"title": title, "body": body, "parent": parent});
+    if let Some(routine) = routine {
+        data["routine"] = json!(routine);
+    }
+    event::record(tx, actor, "task.added", &subject(task.id), &data)?;
+    Ok(task)
 }
 
 /// Marks an open task as done.
@@ -121,5 +133,6 @@ fn from_row(row: &Row) -> rusqlite::Result<Task> {
         body: row.get(3)?,
         state: row.get(4)?,
         created_at: row.get(5)?,
+        routine: row.get(6)?,
     })
 }

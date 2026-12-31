@@ -9,6 +9,7 @@ pub mod event;
 pub mod gate;
 pub mod github;
 pub mod layout;
+pub mod routine;
 pub mod sandbox;
 pub mod session;
 pub mod store;

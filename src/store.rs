@@ -70,6 +70,27 @@ CREATE TABLE runs (
   exit INTEGER
 );
 "#,
+    r#"
+-- A routine: a template for a task that the tick adds by itself, on one trigger.
+CREATE TABLE routines (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  -- A schedule: the routine fires every this number of seconds.
+  every INTEGER CHECK (every > 0),
+  -- An event trigger: the routine fires once for each new event of this kind.
+  event TEXT,
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'stopped')),
+  -- The time of the tick that last fired the schedule, in seconds since 1970.
+  fired_at INTEGER,
+  -- The id of the newest event that the event trigger took or skipped.
+  seen INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  CHECK ((every IS NULL) <> (event IS NULL))
+);
+-- The routine that added the task.
+ALTER TABLE tasks ADD COLUMN routine INTEGER REFERENCES routines (id);
+"#,
 ];
 
 /// An open store.
