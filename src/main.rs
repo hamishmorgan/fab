@@ -195,7 +195,6 @@ fn run(cli: Cli) -> Result<()> {
             let settings = tick::Settings { slots };
             tick::tick(&mut store, &forge, &runner, &settings)?;
             let after = event::Filter {
-                subject: None,
                 after: before,
                 ..Default::default()
             };

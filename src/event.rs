@@ -26,8 +26,6 @@ pub struct Filter {
     pub subject: Option<String>,
     /// Only events with a larger id. A reader that polls gives the last id it read.
     pub after: Option<i64>,
-    /// Only events with a smaller id. A reader that pages back gives the oldest id it read.
-    pub before: Option<i64>,
     /// At most this number of events: the newest that match.
     pub limit: Option<u32>,
 }
@@ -51,10 +49,10 @@ pub(crate) fn record(
 pub fn list(store: &Store, filter: &Filter) -> Result<Vec<Event>> {
     let mut stmt = store.conn().prepare(
         "SELECT id, at, actor, kind, subject, data FROM events
-         WHERE (?1 IS NULL OR subject = ?1) AND id > coalesce(?2, 0)
-         AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT coalesce(?4, -1)",
+         WHERE (?1 IS NULL OR subject = ?1) AND id > coalesce(?2, 0) ORDER BY id DESC
+         LIMIT coalesce(?3, -1)",
     )?;
-    let params = params![filter.subject, filter.after, filter.before, filter.limit];
+    let params = params![filter.subject, filter.after, filter.limit];
     let mut events = stmt
         .query_map(params, from_row)?
         .collect::<Result<Vec<_>, _>>()?;
@@ -100,16 +98,5 @@ mod tests {
             ..Filter::default()
         };
         assert_eq!(ids(&store, &filter), vec![4, 5]);
-    }
-
-    #[test]
-    fn before_keeps_only_events_with_a_smaller_id() {
-        let (_dir, store) = store_with_tasks(5);
-        let filter = Filter {
-            before: Some(4),
-            limit: Some(2),
-            ..Filter::default()
-        };
-        assert_eq!(ids(&store, &filter), vec![2, 3]);
     }
 }
