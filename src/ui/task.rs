@@ -71,9 +71,6 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
 
     html.raw("<h2>Runs</h2>\n");
     let runs = session::runs(store, id)?;
-    if runs.is_empty() {
-        html.raw("<p>None.</p>\n");
-    }
     html.raw("<table><tr><th>Run</th><th>Reason</th><th>Started</th><th>Ended</th><th>Exit status</th></tr>\n");
     for run in &runs {
         html.raw("<tr><td>")

@@ -36,19 +36,20 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
     let runs = session::open_runs(store)?;
     if runs.is_empty() {
         html.raw("<p>None.</p>\n");
+    } else {
+        html.raw("<ul>");
+        for run in &runs {
+            html.raw("<li>");
+            html.link(&format!("/runs/{}", run.id), &format!("Run {}", run.id))
+                .text(&format!(
+                    " ({}, started at {}) of ",
+                    run.reason, run.started_at
+                ));
+            parts::task_link(&mut html, run.task, title(run.task));
+            html.raw("</li>");
+        }
+        html.raw("</ul>\n");
     }
-    html.raw("<ul>");
-    for run in &runs {
-        html.raw("<li>");
-        html.link(&format!("/runs/{}", run.id), &format!("Run {}", run.id))
-            .text(&format!(
-                " ({}, started at {}) of ",
-                run.reason, run.started_at
-            ));
-        parts::task_link(&mut html, run.task, title(run.task));
-        html.raw("</li>");
-    }
-    html.raw("</ul>\n");
 
     html.raw("<h2>Open tasks</h2>\n");
     // A subtask is under its parent. A subtask of a task that is not open is at the top.
