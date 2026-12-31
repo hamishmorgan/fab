@@ -91,7 +91,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("store.db")).unwrap();
         for i in 0..n {
-            crate::task::add(&mut store, "tester", &format!("Task {i}"), "", None).unwrap();
+            crate::task::add(&mut store, "tester", &format!("Task {i}"), "", None, &[]).unwrap();
         }
         (dir, store)
     }

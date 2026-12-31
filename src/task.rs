@@ -1,6 +1,6 @@
 //! Tasks: jobs for agents.
 
-use crate::{Store, decision, decision::Decision, event};
+use crate::{Store, decision, decision::Decision, event, wait};
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
@@ -20,6 +20,10 @@ pub struct Task {
     pub created_at: String,
     /// The routine that added the task.
     pub routine: Option<i64>,
+    /// The tasks that this task waits for, done or not.
+    pub after: Vec<i64>,
+    /// The task is open, and waits for a task that is open. The tick takes no step for it.
+    pub waiting: bool,
 }
 
 /// A task, and the decisions that it asked for.
@@ -37,39 +41,51 @@ pub enum States {
     All,
 }
 
-const COLUMNS: &str = "id, parent, title, body, state, created_at, routine";
+/// The columns of a task, from the table `tasks`, and its waits.
+const COLUMNS: &str = "id, parent, title, body, state, created_at, routine,
+     (SELECT json_group_array(after) FROM
+       (SELECT after FROM waits WHERE waits.task = tasks.id ORDER BY after)),
+     state = 'open' AND EXISTS (SELECT 1 FROM waits JOIN tasks AS t ON t.id = waits.after
+       WHERE waits.task = tasks.id AND t.state = 'open')";
 
-/// Adds an open task.
+/// Adds an open task that waits for the tasks in `after`.
 pub fn add(
     store: &mut Store,
     actor: &str,
     title: &str,
     body: &str,
     parent: Option<i64>,
+    after: &[i64],
 ) -> Result<Task> {
     store.change(|tx| {
         if let Some(parent) = parent {
             get_in(tx, parent)?;
         }
-        insert(tx, actor, title, body, parent, None)
+        insert(tx, actor, title, body, parent, after, None)
     })
 }
 
-/// Adds an open task in a transaction. A task from a routine gives the routine.
+/// Adds an open task that waits for the tasks in `after`, in a transaction. A task from a routine
+/// gives the routine.
 pub(crate) fn insert(
     tx: &Transaction,
     actor: &str,
     title: &str,
     body: &str,
     parent: Option<i64>,
+    after: &[i64],
     routine: Option<i64>,
 ) -> Result<Task> {
     tx.execute(
         "INSERT INTO tasks (parent, title, body, routine) VALUES (?1, ?2, ?3, ?4)",
         params![parent, title, body, routine],
     )?;
-    let task = get_in(tx, tx.last_insert_rowid())?;
-    let mut data = json!({"title": title, "body": body, "parent": parent});
+    let id = tx.last_insert_rowid();
+    for &a in after {
+        wait::insert_in(tx, id, a)?;
+    }
+    let task = get_in(tx, id)?;
+    let mut data = json!({"title": title, "body": body, "parent": parent, "after": after});
     if let Some(routine) = routine {
         data["routine"] = json!(routine);
     }
@@ -134,5 +150,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Task> {
         state: row.get(4)?,
         created_at: row.get(5)?,
         routine: row.get(6)?,
+        after: serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default(),
+        waiting: row.get(8)?,
     })
 }
