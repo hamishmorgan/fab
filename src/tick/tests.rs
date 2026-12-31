@@ -256,7 +256,7 @@ fn the_first_prompt_says_what_the_sandbox_hides() {
         "Of the host, only this checkout, your home directory, and $FAB_OUT are writable."
     ));
     assert!(prompt.contains(
-        "apart from the three writable places above: you can write there, but nothing outside the sandbox sees it."
+        "What you write outside the three writable places stays in the sandbox, and is lost when the run ends."
     ));
     assert!(prompt.contains("a builder in the same sandbox can do"));
     assert!(prompt.contains("Do not read the store, the other tasks, or their runs"));
