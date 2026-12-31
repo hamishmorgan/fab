@@ -9,6 +9,7 @@ mod events;
 mod html;
 mod overview;
 mod parts;
+mod routine;
 mod run;
 mod server;
 mod task;
@@ -61,6 +62,12 @@ impl Ui {
         }
         if let Some(id) = id(path, "/tasks/") {
             return Ok(task::page(self, store, id)?.map(ok));
+        }
+        if path == "/routines" {
+            return Ok(Some(ok(routine::list(self, store)?)));
+        }
+        if let Some(id) = id(path, "/routines/") {
+            return Ok(routine::page(self, store, id)?.map(ok));
         }
         if let Some(rest) = path.strip_prefix("/runs/") {
             if let Some(id) = rest

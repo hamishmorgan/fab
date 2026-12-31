@@ -1,9 +1,9 @@
-//! The page of a task: its body, its parent and subtasks, its decisions, its session, its pull
-//! request, and its runs.
+//! The page of a task: its body, its routine, its parent and subtasks, its decisions, its session,
+//! its pull request, and its runs.
 
 use super::html::Html;
 use super::{Ui, parts};
-use crate::{Store, decision, session, task};
+use crate::{Store, decision, routine, session, task};
 use anyhow::Result;
 
 /// The page of task `id`, or none if the task does not exist.
@@ -23,6 +23,16 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
     if let Some(parent) = t.parent.and_then(|p| tasks.iter().find(|o| o.id == p)) {
         html.raw("<p>Part of ");
         parts::task_link(&mut html, parent.id, &parent.title);
+        html.raw("</p>\n");
+    }
+    if let Some(routine) = t.routine {
+        let routines = routine::list(store)?;
+        let title = routines
+            .iter()
+            .find(|r| r.id == routine)
+            .map_or("", |r| r.title.as_str());
+        html.raw("<p>Added by ");
+        parts::routine_link(&mut html, routine, title);
         html.raw("</p>\n");
     }
     let children: Vec<_> = tasks.iter().filter(|c| c.parent == Some(id)).collect();
