@@ -178,6 +178,7 @@ pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
                 &routine.title,
                 &routine.body,
                 None,
+                &[],
                 Some(routine.id),
             )?;
             data["task"] = json!(task.id);
