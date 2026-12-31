@@ -177,7 +177,7 @@ echo $? > "$RUN/exit"
             let exit = exit.trim().parse().ok();
             return Ok(RunState::Ended(
                 exit,
-                output(&dir, &self.layout.out(run.task, run.id)),
+                output(&dir, &self.layout.out(run.task, run.id), &self.token),
             ));
         }
         if let Ok(pid) = std::fs::read_to_string(dir.join("pid")) {
@@ -187,7 +187,7 @@ echo $? > "$RUN/exit"
             // The process is gone and left no exit status: the host lost the run.
             return Ok(RunState::Ended(
                 None,
-                output(&dir, &self.layout.out(run.task, run.id)),
+                output(&dir, &self.layout.out(run.task, run.id), &self.token),
             ));
         }
         // setsid -f returns before the run writes its process id.
@@ -213,9 +213,20 @@ pub fn which(program: &str) -> Result<PathBuf> {
 
 /// What a run left: the final message of the agent, and the files in its output directory. A
 /// file that is not valid goes into the report, so that the owner sees it.
-fn output(dir: &Path, out: &Path) -> Output {
+fn output(dir: &Path, out: &Path, token: &str) -> Output {
     let mut output = Output::default();
-    if let Ok(transcript) = std::fs::read_to_string(dir.join("transcript.jsonl")) {
+    // The agent has the token in its environment. The text of the builder goes to the forge, so
+    // the token goes out of it. A token has only characters that JSON does not escape.
+    let read = |path: PathBuf| {
+        std::fs::read_to_string(path).map(|text| {
+            if token.is_empty() {
+                text
+            } else {
+                text.replace(token, "[the token of the agent]")
+            }
+        })
+    };
+    if let Ok(transcript) = read(dir.join("transcript.jsonl")) {
         let result = transcript
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -232,7 +243,7 @@ fn output(dir: &Path, out: &Path) -> Output {
     if output.report.is_empty() {
         output.report = "The agent gave no report.".to_string();
     }
-    if let Ok(text) = std::fs::read_to_string(out.join("tasks.json")) {
+    if let Ok(text) = read(out.join("tasks.json")) {
         match serde_json::from_str(&text) {
             Ok(tasks) => output.tasks = tasks,
             Err(e) => output
@@ -240,7 +251,7 @@ fn output(dir: &Path, out: &Path) -> Output {
                 .push_str(&format!("\n\nThe file tasks.json is not valid: {e}")),
         }
     }
-    if let Ok(text) = std::fs::read_to_string(out.join("decision.json")) {
+    if let Ok(text) = read(out.join("decision.json")) {
         match serde_json::from_str(&text) {
             Ok(decision) => output.decision = Some(decision),
             Err(e) => output
@@ -267,7 +278,7 @@ mod tests {
         .unwrap();
         std::fs::write(out.join("tasks.json"), r#"[{"title": "Two"}]"#).unwrap();
         std::fs::write(out.join("decision.json"), "{not json").unwrap();
-        let output = output(dir.path(), &out);
+        let output = output(dir.path(), &out, "TOKEN-VALUE");
         assert!(output.report.starts_with("Done."));
         assert!(output.report.contains("decision.json is not valid"));
         assert_eq!(output.tasks.len(), 1);
@@ -279,9 +290,30 @@ mod tests {
     }
 
     #[test]
+    fn the_output_of_a_run_has_no_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(
+            dir.path().join("transcript.jsonl"),
+            "{\"type\":\"result\",\"result\":\"The token is TOKEN-VALUE.\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("tasks.json"),
+            r#"[{"title": "TOKEN-VALUE", "body": "x TOKEN-VALUE"}]"#,
+        )
+        .unwrap();
+        let output = output(dir.path(), &out, "TOKEN-VALUE");
+        assert_eq!(output.report, "The token is [the token of the agent].");
+        assert_eq!(output.tasks[0].title, "[the token of the agent]");
+        assert!(!output.tasks[0].body.contains("TOKEN-VALUE"));
+    }
+
+    #[test]
     fn a_run_with_no_transcript_has_a_report_that_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let output = output(dir.path(), &dir.path().join("out"));
+        let output = output(dir.path(), &dir.path().join("out"), "TOKEN-VALUE");
         assert_eq!(output.report, "The agent gave no report.");
     }
 }

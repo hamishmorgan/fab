@@ -535,3 +535,24 @@ fn a_merged_pull_request_finishes_its_task() {
     fab.tick();
     assert_eq!(fab.starts(), 1);
 }
+
+#[test]
+fn a_closed_pull_request_goes_to_the_owner_and_can_start_again() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.open = false);
+    fab.tick();
+    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "open");
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1, "only the owner drops the task");
+    assert_eq!(
+        open[0].recommendation.as_deref(),
+        Some(drop_task(task).as_str())
+    );
+
+    fab.answer_last("Open it again.");
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(task, Some("h1"), Fab::report("Same commits."));
+    fab.tick();
+    assert_eq!(fab.forge.opened.borrow().len(), 2, "a new pull request");
+}

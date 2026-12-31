@@ -108,6 +108,20 @@ pub fn set(store: &mut Store, actor: &str, task: i64, field: Field, value: &str)
     })
 }
 
+/// Forgets the pull request of a task, so that the next commits of its builder open a new one.
+pub fn forget_pr(store: &mut Store, actor: &str, task: i64) -> Result<()> {
+    store.change(|tx| {
+        tx.execute("UPDATE sessions SET pr = NULL WHERE task = ?1", [task])?;
+        event::record(
+            tx,
+            actor,
+            "session.pr_forgotten",
+            &task::subject(task),
+            &json!({}),
+        )
+    })
+}
+
 /// Records the start of a run.
 pub fn start_run(store: &mut Store, actor: &str, task: i64, reason: &str) -> Result<Run> {
     store.change(|tx| {
@@ -161,15 +175,6 @@ pub fn open_runs(store: &Store) -> Result<Vec<Run>> {
         "SELECT {RUN} FROM runs WHERE ended_at IS NULL ORDER BY id"
     ))?;
     let rows = stmt.query_map([], run_from_row)?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-/// The runs of a task, oldest first.
-pub fn runs(store: &Store, task: i64) -> Result<Vec<Run>> {
-    let mut stmt = store.conn().prepare(&format!(
-        "SELECT {RUN} FROM runs WHERE task = ?1 ORDER BY id"
-    ))?;
-    let rows = stmt.query_map([task], run_from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 

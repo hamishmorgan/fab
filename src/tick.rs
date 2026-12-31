@@ -200,13 +200,25 @@ pub fn tick(
         let head = state.head.clone();
         let step = gate::step(&state);
         match step {
-            Step::Merged | Step::Closed => {
+            Step::Merged => {
                 task::done(store, ACTOR, id)?;
-                record(
+                record(store, id, "pr.ended", json!({"pr": pr, "head": head}))?;
+            }
+            Step::Closed => {
+                // Anyone with access to the forge can close a pull request, and only the owner
+                // drops a task. The next commits of the builder open a new pull request.
+                session::forget_pr(store, ACTOR, id)?;
+                let resume = "Write guidance: the builder resumes with the answer, and its next commits open a new pull request.";
+                let drop = drop_task(id);
+                decision::ask(
                     store,
+                    ACTOR,
                     id,
-                    "pr.ended",
-                    json!({"pr": pr, "merged": step == Step::Merged}),
+                    &format!(
+                        "Pull request #{pr} closed without a merge. How does task {id} continue?"
+                    ),
+                    &[drop.clone(), resume.to_string()],
+                    Some(&drop),
                 )?;
             }
             Step::Wait(_) => {}
@@ -282,16 +294,18 @@ pub fn tick(
 }
 
 /// The end of the prompt of each resume.
-const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. Run `git fetch origin` first if you \
-need the newest default branch. Your final message is your report.";
+const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. If your attempts do not \
+narrow the problem, do not try more of the same: write a decision to $FAB_OUT/decision.json, and stop. \
+Run `git fetch origin` first if you need the newest default branch. Your final message is your report.";
 
-/// The options of a question about a builder that cannot go on alone.
+/// The option, and the recommendation, to guide a builder that cannot go on alone.
 const GUIDE: &str = "Write guidance: the builder resumes with the answer.";
 
 fn drop_task(task: i64) -> String {
     format!("Drop the task: run `fab task done {task}`.")
 }
 
+/// The options of a question about a builder that cannot go on alone.
 fn stuck_options(task: i64) -> Vec<String> {
     vec![GUIDE.to_string(), drop_task(task)]
 }
