@@ -14,12 +14,14 @@ use std::process::{Command, Stdio};
 /// A repository on GitHub, for example `owner/name`.
 pub struct GitHub {
     repo: String,
+    /// The GitHub account of the owner. Only its review approves a change to a protected path.
+    owner: String,
     layout: Layout,
 }
 
 impl GitHub {
     /// Makes the mirror if it does not exist, and brings it up to date with GitHub.
-    pub fn new(repo: &str, layout: &Layout) -> Result<GitHub> {
+    pub fn new(repo: &str, owner: &str, layout: &Layout) -> Result<GitHub> {
         let mirror = layout.mirror();
         if !mirror.exists() {
             let url = format!("https://github.com/{repo}");
@@ -39,6 +41,7 @@ impl GitHub {
         )?;
         Ok(GitHub {
             repo: repo.to_string(),
+            owner: owner.to_string(),
             layout: layout.clone(),
         })
     }
@@ -115,6 +118,13 @@ impl Forge for GitHub {
             git(&mirror, &["fetch", "-q", "--no-tags", "origin", &head])?;
         }
         let level = level(&mirror, &head)?;
+        let reviews: Value = serde_json::from_str(&self.gh(&[
+            "api",
+            "--paginate",
+            "--slurp",
+            &format!("repos/{}/pulls/{number}/reviews", self.repo),
+        ])?)?;
+        let approval = approved(&reviews, &self.owner, &head);
         let committed = pr["commits"]
             .as_array()
             .and_then(|c| c.last())
@@ -135,7 +145,7 @@ impl Forge for GitHub {
             review: review_outcome,
             level,
             head,
-            approved: None,
+            approved: approval,
             age: now().saturating_sub(committed),
         })
     }
@@ -227,6 +237,20 @@ impl Forge for GitHub {
         Ok(())
     }
 
+    fn request_review(&self, number: i64) -> Result<()> {
+        // GitHub refuses when the owner is the author: an account cannot review its own pull
+        // request. The fab then needs its own account.
+        self.gh(&[
+            "api",
+            "-X",
+            "POST",
+            &format!("repos/{}/pulls/{number}/requested_reviewers", self.repo),
+            "-f",
+            &format!("reviewers[]={}", self.owner),
+        ])?;
+        Ok(())
+    }
+
     fn update(&self, number: i64) -> Result<()> {
         self.gh(&[
             "api",
@@ -305,6 +329,19 @@ impl Forge for GitHub {
             ),
         }
     }
+}
+
+/// The head, if the newest review by `owner` that approves or rejects is an approval of the
+/// commit `head`. `reviews` has the pages of reviews of a pull request, as `--slurp` gives them.
+fn approved(reviews: &Value, owner: &str, head: &str) -> Option<String> {
+    let last = reviews
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter(|r| r["user"]["login"] == owner)
+        .rfind(|r| r["state"] != "COMMENTED" && r["state"] != "PENDING")?;
+    (last["state"] == "APPROVED" && last["commit_id"] == head).then(|| head.to_string())
 }
 
 /// The trust level of the change from the default branch to `head`, in a repository that has
@@ -430,6 +467,46 @@ mod tests {
             .unwrap()
             .trim()
             .to_string()
+    }
+
+    #[test]
+    fn only_the_newest_verdict_of_the_owner_on_the_head_approves() {
+        let review = |login: &str, state: &str, commit: &str| serde_json::json!({"user": {"login": login}, "state": state, "commit_id": commit});
+        let pages = |reviews: Vec<Value>| serde_json::json!([reviews]);
+        let approve = review("owner", "APPROVED", "h1");
+        assert_eq!(
+            approved(&pages(vec![approve.clone()]), "owner", "h1"),
+            Some("h1".into())
+        );
+        assert_eq!(
+            approved(&pages(vec![approve.clone()]), "owner", "h2"),
+            None,
+            "another head"
+        );
+        let other = review("overseer", "APPROVED", "h1");
+        assert_eq!(
+            approved(&pages(vec![other]), "owner", "h1"),
+            None,
+            "another account"
+        );
+        let comment = review("owner", "COMMENTED", "h1");
+        let later = pages(vec![approve.clone(), comment]);
+        assert_eq!(
+            approved(&later, "owner", "h1"),
+            Some("h1".into()),
+            "a comment is no verdict"
+        );
+        let rejected = pages(vec![approve, review("owner", "CHANGES_REQUESTED", "h1")]);
+        assert_eq!(approved(&rejected, "owner", "h1"), None);
+        let two_pages = serde_json::json!([
+            [review("owner", "CHANGES_REQUESTED", "h1")],
+            [review("owner", "APPROVED", "h1")]
+        ]);
+        assert_eq!(
+            approved(&two_pages, "owner", "h1"),
+            Some("h1".into()),
+            "the last page is the newest"
+        );
     }
 
     #[test]

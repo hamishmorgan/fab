@@ -46,6 +46,10 @@ enum Command {
         /// The repository on GitHub, as owner/name.
         #[arg(long, env = "FAB_REPO")]
         repo: String,
+        /// The GitHub account of the owner, whose review approves a change to a protected path. The
+        /// default is the owner of the repository.
+        #[arg(long, env = "FAB_OWNER")]
+        owner: Option<String>,
         /// The most builder runs at the same time.
         #[arg(long, env = "FAB_SLOTS", default_value_t = 2)]
         slots: usize,
@@ -155,6 +159,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Tick {
             repo,
+            owner,
             slots,
             model,
             timeout,
@@ -166,7 +171,9 @@ fn run(cli: Cli) -> Result<()> {
             let before = event::list(&store, &all)?.last().map(|e| e.id);
             let home = layout::default_home().context("set FAB_HOME or HOME")?;
             let layout = Layout { home };
-            let forge = GitHub::new(&repo, &layout)?;
+            let owner =
+                owner.unwrap_or_else(|| repo.split('/').next().unwrap_or_default().to_string());
+            let forge = GitHub::new(&repo, &owner, &layout)?;
             let runner = Sandbox {
                 layout,
                 agent: fab::sandbox::which("claude")?,

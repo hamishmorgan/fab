@@ -19,7 +19,7 @@ pub const ACTOR: &str = "fab";
 
 /// The forge: the host of the repository and its pull requests.
 pub trait Forge {
-    /// The state of a pull request. The tick sets `approved`.
+    /// The state of a pull request.
     fn pull_request(&self, number: i64) -> Result<gate::PullRequest>;
     /// Gets the commits of a run, and pushes them to the branch of the task, unless the branch has
     /// them. Gives the newest commit of the builder, or none when the builder has no commits.
@@ -29,6 +29,8 @@ pub trait Forge {
     fn comment(&self, number: i64, body: &str) -> Result<()>;
     /// Merges the default branch into the branch of a pull request.
     fn update(&self, number: i64) -> Result<()>;
+    /// Asks the owner to review a pull request.
+    fn request_review(&self, number: i64) -> Result<()>;
     /// Merges a pull request, only if its head is still `head`.
     fn merge(&self, number: i64, head: &str) -> Result<()>;
     /// What the builder needs to know to fix the step: a log of the failed checks, or the review.
@@ -176,24 +178,10 @@ fn step(
     if decisions.iter().any(|d| d.answer.is_none()) {
         return Ok(());
     }
-    let mut answers = Vec::new();
-    for d in decisions.iter().filter(|d| d.delivered_at.is_none()) {
-        let answer = d.answer.as_deref().unwrap_or_default();
-        if d.kind == "approval"
-            && d.answered_by.as_deref() == Some(decision::OWNER)
-            && answer.trim().eq_ignore_ascii_case(decision::APPROVE)
-        {
-            if let Some(head) = &d.head {
-                session::set(store, ACTOR, id, Field::ApprovedHead, head)?;
-            }
-            decision::deliver(store, ACTOR, d.id)?;
-            // The gate can give another step for the owner, which the tick then asks.
-            session::set(store, ACTOR, id, Field::AskedHead, "")?;
-        } else {
-            answers.push(d);
-        }
-    }
-    // Read the session after the approvals, which change it.
+    let answers: Vec<_> = decisions
+        .iter()
+        .filter(|d| d.delivered_at.is_none())
+        .collect();
     let session = session::get(store, id)?;
     if !answers.is_empty() {
         if *busy >= settings.slots {
@@ -241,8 +229,7 @@ fn step(
         )?;
         return Ok(());
     };
-    let mut state = forge.pull_request(pr)?;
-    state.approved = session.approved_head.clone();
+    let state = forge.pull_request(pr)?;
     let head = state.head.clone();
     let step = gate::step(&state);
     match step {
@@ -304,12 +291,14 @@ fn step(
             if session.asked_head.as_deref() != Some(head.as_str()) {
                 let question = format!("Pull request #{pr} waits for the owner: {why}.");
                 if why == gate::NEEDS_APPROVAL {
-                    decision::ask_approval(
+                    // Only a review by the owner on the forge approves: no answer in the store
+                    // proves who gave it. The task does not wait for a decision.
+                    forge.request_review(pr)?;
+                    record(
                         store,
-                        ACTOR,
                         id,
-                        &head,
-                        &format!("{question} Merge commit {head}?"),
+                        "pr.review_requested",
+                        json!({"pr": pr, "head": head}),
                     )?;
                 } else {
                     decision::ask(

@@ -19,6 +19,7 @@ struct FakeForge {
     comments: RefCell<Vec<(i64, String)>>,
     updated: RefCell<Vec<i64>>,
     merged: RefCell<Vec<(i64, String)>>,
+    review_requests: RefCell<Vec<i64>>,
 }
 
 impl Forge for FakeForge {
@@ -50,6 +51,10 @@ impl Forge for FakeForge {
     }
     fn update(&self, number: i64) -> Result<()> {
         self.updated.borrow_mut().push(number);
+        Ok(())
+    }
+    fn request_review(&self, number: i64) -> Result<()> {
+        self.review_requests.borrow_mut().push(number);
         Ok(())
     }
     fn merge(&self, number: i64, head: &str) -> Result<()> {
@@ -418,45 +423,42 @@ fn a_new_commit_gets_new_feedback() {
 }
 
 #[test]
-fn a_protected_change_merges_after_the_owner_approves_its_commit() {
+fn a_protected_change_merges_after_the_owner_approves_its_head_on_the_forge() {
     let mut fab = Fab::new();
     fab.with_pr(|pr| pr.level = Level::Protected);
     fab.tick();
     fab.tick();
-    let open = fab.open_decisions();
-    assert_eq!(open.len(), 1, "the tick asks once");
-    assert_eq!(open[0].kind, "approval");
-    assert_eq!(open[0].head.as_deref(), Some("h1"));
+    assert_eq!(
+        *fab.forge.review_requests.borrow(),
+        vec![101],
+        "the tick asks once"
+    );
+    assert!(
+        fab.open_decisions().is_empty(),
+        "the task waits for no decision"
+    );
     assert!(fab.forge.merged.borrow().is_empty());
 
-    fab.answer_last("merge");
+    fab.forge.prs.borrow_mut().get_mut(&101).unwrap().approved = Some("h1".into());
     fab.tick();
     assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
     assert_eq!(fab.starts(), 1, "an approval does not resume the builder");
 }
 
 #[test]
-fn other_answers_to_an_approval_go_to_the_builder() {
+fn a_new_head_of_a_protected_change_needs_a_new_review() {
     let mut fab = Fab::new();
     fab.with_pr(|pr| pr.level = Level::Protected);
     fab.tick();
-    fab.answer_last("Rename the file first.");
+    {
+        let mut prs = fab.forge.prs.borrow_mut();
+        let pr = prs.get_mut(&101).unwrap();
+        pr.approved = None;
+        pr.head = "h2".into();
+    }
     fab.tick();
-    assert_eq!(fab.starts(), 2);
-    assert!(fab.last_prompt().contains("Rename the file first."));
+    assert_eq!(*fab.forge.review_requests.borrow(), vec![101, 101]);
     assert!(fab.forge.merged.borrow().is_empty());
-}
-
-#[test]
-fn only_the_owner_can_approve() {
-    let mut fab = Fab::new();
-    fab.with_pr(|pr| pr.level = Level::Protected);
-    fab.tick();
-    let id = fab.open_decisions()[0].id;
-    decision::answer(&mut fab.store, "overseer", id, "merge").unwrap();
-    fab.tick();
-    assert!(fab.forge.merged.borrow().is_empty());
-    assert_eq!(fab.starts(), 2, "the answer goes to the builder");
 }
 
 #[test]
@@ -469,21 +471,8 @@ fn a_protected_change_whose_review_failed_is_a_question() {
     fab.tick();
     let open = fab.open_decisions();
     assert_eq!(open.len(), 1);
-    assert_eq!(open[0].kind, "question");
     assert_eq!(open[0].options.len(), 2);
-}
-
-#[test]
-fn after_an_approval_the_tick_asks_about_the_next_step_for_the_owner() {
-    let mut fab = Fab::new();
-    fab.with_pr(|pr| pr.level = Level::Protected);
-    fab.tick();
-    fab.answer_last("merge");
-    fab.forge.prs.borrow_mut().get_mut(&101).unwrap().review = Outcome::Error;
-    fab.tick();
-    let open = fab.open_decisions();
-    assert_eq!(open.len(), 1, "the task does not wait without a decision");
-    assert_eq!(open[0].kind, "question");
+    assert!(fab.forge.review_requests.borrow().is_empty());
 }
 
 #[test]

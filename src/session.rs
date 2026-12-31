@@ -16,8 +16,6 @@ pub struct Session {
     pub pr: Option<i64>,
     /// The commit of the pull request that the builder last got feedback about.
     pub fed_head: Option<String>,
-    /// The commit that the owner approved.
-    pub approved_head: Option<String>,
     /// The commit that the tick last asked the owner about.
     pub asked_head: Option<String>,
 }
@@ -27,7 +25,6 @@ pub struct Session {
 pub enum Field {
     Pr,
     FedHead,
-    ApprovedHead,
     AskedHead,
 }
 
@@ -36,7 +33,6 @@ impl Field {
         match self {
             Field::Pr => "pr",
             Field::FedHead => "fed_head",
-            Field::ApprovedHead => "approved_head",
             Field::AskedHead => "asked_head",
         }
     }
@@ -55,7 +51,7 @@ pub struct Run {
     pub exit: Option<i64>,
 }
 
-const SESSION: &str = "task, agent_session, pr, fed_head, approved_head, asked_head";
+const SESSION: &str = "task, agent_session, pr, fed_head, asked_head";
 const RUN: &str = "id, task, reason, started_at, ended_at, exit";
 
 /// The session of a task, if it has one.
@@ -185,8 +181,7 @@ fn session_from_row(row: &Row) -> rusqlite::Result<Session> {
         agent_session: row.get(1)?,
         pr: row.get(2)?,
         fed_head: row.get(3)?,
-        approved_head: row.get(4)?,
-        asked_head: row.get(5)?,
+        asked_head: row.get(4)?,
     })
 }
 

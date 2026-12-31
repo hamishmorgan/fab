@@ -47,7 +47,7 @@ pub struct PullRequest {
     pub level: Level,
     /// The newest commit of the pull request.
     pub head: String,
-    /// The commit that the owner approved in a decision, if any. An approval counts only for that
+    /// The commit that the owner approved in a review on the forge, if any. An approval counts only for that
     /// commit: any later commit, also a commit from [`Step::Update`], needs a new approval.
     pub approved: Option<String>,
     /// The seconds since the newest commit of the pull request.

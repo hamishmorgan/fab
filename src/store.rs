@@ -44,15 +44,9 @@ CREATE TRIGGER events_no_delete BEFORE DELETE ON events
   BEGIN SELECT RAISE(ABORT, 'events cannot be deleted'); END;
 "#,
     r#"
--- An approval is a decision that the owner answers with 'merge' to approve one commit. The answer
--- to any other decision goes to the builder.
-ALTER TABLE decisions ADD COLUMN kind TEXT NOT NULL DEFAULT 'question'
-  CHECK (kind IN ('question', 'approval'));
--- The commit that the decision is about, for an approval.
-ALTER TABLE decisions ADD COLUMN head TEXT;
 -- The actor that answered.
 ALTER TABLE decisions ADD COLUMN answered_by TEXT;
--- When the tick gave the answer to the builder, or used it.
+-- When the tick gave the answer to the builder.
 ALTER TABLE decisions ADD COLUMN delivered_at TEXT;
 -- The agent session that builds a task, and its pull request.
 CREATE TABLE sessions (
@@ -61,8 +55,6 @@ CREATE TABLE sessions (
   pr INTEGER,
   -- The commit of the pull request that the builder last got feedback about.
   fed_head TEXT,
-  -- The commit that the owner approved.
-  approved_head TEXT,
   -- The commit that the tick last asked the owner about.
   asked_head TEXT
 );
