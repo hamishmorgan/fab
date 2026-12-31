@@ -5,7 +5,7 @@
 //!
 //! One merge at a time, and the step [`Step::Update`], make a merge queue: each change merges only
 //! after the checks and the review pass on top of the newest default branch. GitHub has a merge
-//! queue, but it is not offered for private repositories that a personal account owns.
+//! queue, but it offers it only for a repository that an organization owns.
 
 use crate::trust::Level;
 

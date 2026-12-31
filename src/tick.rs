@@ -239,7 +239,6 @@ pub fn tick(
                     }
                 } else if busy < settings.slots {
                     let feedback = forge.feedback(pr, &step)?;
-                    session::set(store, ACTOR, id, Field::FedHead, &head)?;
                     begin(
                         store,
                         runner,
@@ -248,6 +247,8 @@ pub fn tick(
                         reason(&step),
                         &format!("{feedback}\n\n{RESUME}"),
                     )?;
+                    // After the start: a builder whose run did not start did not get the feedback.
+                    session::set(store, ACTOR, id, Field::FedHead, &head)?;
                     busy += 1;
                 }
             }

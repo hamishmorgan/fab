@@ -557,3 +557,19 @@ fn a_closed_pull_request_goes_to_the_owner_and_can_start_again() {
     fab.tick();
     assert_eq!(fab.forge.opened.borrow().len(), 2, "a new pull request");
 }
+
+#[test]
+fn feedback_whose_run_did_not_start_is_given_again() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.runner.fail_start.set(true);
+    let settings = Settings { slots: fab.slots };
+    assert!(tick(&mut fab.store, &fab.forge, &fab.runner, &settings).is_err());
+    fab.tick();
+    assert!(
+        fab.open_decisions().is_empty(),
+        "the builder did not get the feedback"
+    );
+    assert_eq!(fab.starts(), 2);
+    assert!(fab.last_prompt().contains("FixChecks"));
+}

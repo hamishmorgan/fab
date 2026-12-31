@@ -303,7 +303,6 @@ impl Forge for GitHub {
     }
 }
 
-/// Runs git in `dir`, a repository that code owns.
 /// The trust level of the change from the default branch to `head`, in a repository that has
 /// both. The trust record comes from the default branch, so a change cannot weaken its own gate.
 fn level(repo: &Path, head: &str) -> Result<Level> {
@@ -321,6 +320,7 @@ fn level(repo: &Path, head: &str) -> Result<Level> {
     Ok(record.level(paths.lines()))
 }
 
+/// Runs git in `dir`, a repository that code owns.
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     run(Command::new("git")
         .arg("-C")
