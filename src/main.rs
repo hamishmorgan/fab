@@ -42,6 +42,9 @@ enum Command {
     },
     /// Run one tick: end the runs that finished, and take the next step for each open task.
     /// Prints the events of the tick.
+    #[command(
+        after_help = "The builders need the token of the agent in FAB_OAUTH_TOKEN, or in the line FAB_OAUTH_TOKEN= of ~/.config/fab/env."
+    )]
     Tick {
         /// The repository on GitHub, as owner/name.
         #[arg(long, env = "FAB_REPO")]
@@ -145,9 +148,11 @@ fn run(cli: Cli) -> Result<()> {
                 &mut store,
                 actor()?,
                 task,
-                &question,
-                &options,
-                recommendation.as_deref(),
+                &decision::Question {
+                    question,
+                    options,
+                    recommendation,
+                },
             )?),
             DecisionCommand::List { all } => print(&decision::list(&store, all)?),
             DecisionCommand::Answer { id, answer } => {
@@ -180,6 +185,7 @@ fn run(cli: Cli) -> Result<()> {
                 token: token()?,
                 model,
                 timeout,
+                author: forge.author()?,
             };
             let settings = tick::Settings { slots };
             tick::tick(&mut store, &forge, &runner, &settings)?;

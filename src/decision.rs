@@ -3,7 +3,7 @@
 use crate::{Store, event, task};
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 /// A question, with options and a recommendation. It is open until it has an answer.
@@ -27,16 +27,18 @@ pub struct Decision {
 const COLUMNS: &str = "id, task, question, options, recommendation, answer, created_at, \
      answered_at, delivered_at, notice";
 
+/// A question for the owner: what the store asks, and what a builder writes to ask.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Question {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    pub recommendation: Option<String>,
+}
+
 /// Asks a question for a task.
-pub fn ask(
-    store: &mut Store,
-    actor: &str,
-    task: i64,
-    question: &str,
-    options: &[String],
-    recommendation: Option<&str>,
-) -> Result<Decision> {
-    insert(store, actor, task, question, options, recommendation, false)
+pub fn ask(store: &mut Store, actor: &str, task: i64, question: &Question) -> Result<Decision> {
+    insert(store, actor, task, question, false)
 }
 
 /// Asks the owner about something that the owner does outside the store. The answer of a notice
@@ -45,20 +47,16 @@ pub(crate) fn notify(
     store: &mut Store,
     actor: &str,
     task: i64,
-    question: &str,
-    options: &[String],
-    recommendation: Option<&str>,
+    question: &Question,
 ) -> Result<Decision> {
-    insert(store, actor, task, question, options, recommendation, true)
+    insert(store, actor, task, question, true)
 }
 
 fn insert(
     store: &mut Store,
     actor: &str,
     task: i64,
-    question: &str,
-    options: &[String],
-    recommendation: Option<&str>,
+    q: &Question,
     notice: bool,
 ) -> Result<Decision> {
     store.change(|tx| {
@@ -68,9 +66,9 @@ fn insert(
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 task,
-                question,
-                serde_json::to_string(options)?,
-                recommendation,
+                q.question,
+                serde_json::to_string(&q.options)?,
+                q.recommendation,
                 notice
             ],
         )?;
@@ -80,8 +78,8 @@ fn insert(
             actor,
             "decision.asked",
             &subject(decision.id),
-            &json!({"task": task, "question": question, "options": options,
-                    "recommendation": recommendation, "notice": notice}),
+            &json!({"task": task, "question": q.question, "options": q.options,
+                    "recommendation": q.recommendation, "notice": notice}),
         )?;
         Ok(decision)
     })

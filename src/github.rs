@@ -2,6 +2,7 @@
 
 use crate::gate::{self, Mergeable, Outcome, Step};
 use crate::layout::Layout;
+use crate::sandbox::Author;
 use crate::session::Run;
 use crate::tick::Forge;
 use crate::trust::{Level, Record};
@@ -44,6 +45,15 @@ impl GitHub {
             owner: owner.to_string(),
             layout: layout.clone(),
         })
+    }
+
+    /// The author for the commits of the account that `gh` uses.
+    pub fn author(&self) -> Result<Author> {
+        let user: Value = serde_json::from_str(&self.gh(&["api", "user"])?)?;
+        match (user["login"].as_str(), user["id"].as_u64()) {
+            (Some(login), Some(id)) => Ok(noreply(login, id)),
+            _ => bail!("gh api user gave no login and id"),
+        }
     }
 
     fn gh(&self, args: &[&str]) -> Result<String> {
@@ -420,6 +430,15 @@ fn rollup<'a>(pr: &'a Value, typename: &str, key: &str, name: &str) -> Option<&'
         .rfind(|c| c["__typename"] == typename && c[key] == name)
 }
 
+/// The author for the commits of an account. GitHub links an address `<id>+<login>@users.noreply.github.com`
+/// to the account with that id only, so the commits name no other account.
+fn noreply(login: &str, id: u64) -> Author {
+    Author {
+        name: login.to_string(),
+        email: format!("{id}+{login}@users.noreply.github.com"),
+    }
+}
+
 /// The seconds since 1970 of a UTC time such as `2026-12-30T16:42:02Z`. The crates `time` and
 /// `chrono` could parse it. The fab does not use them: GitHub gives times only in this form, and
 /// the gate needs only an age in seconds.
@@ -443,6 +462,13 @@ fn seconds(time: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_author_of_an_account_is_its_noreply_address_with_its_id() {
+        let author = noreply("hamishmorgan-fab", 42);
+        assert_eq!(author.name, "hamishmorgan-fab");
+        assert_eq!(author.email, "42+hamishmorgan-fab@users.noreply.github.com");
+    }
 
     fn commit(repo: &Path, files: &[(&str, &str)], message: &str) -> String {
         for (path, text) in files {
