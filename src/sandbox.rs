@@ -317,11 +317,12 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
-        // A limit that stopped the agent has a status other than `allowed`.
+        // A limit that stopped the agent has the status `rejected`. The status `allowed_warning`
+        // warns of a limit that is near, and does not stop the agent.
         output.resets_at = lines
             .iter()
             .map(|v| &v["rate_limit_info"])
-            .rfind(|info| info["status"].as_str().is_some_and(|s| s != "allowed"))
+            .rfind(|info| info["status"] == "rejected")
             .and_then(|info| info["resetsAt"].as_f64())
             .map(|t| t as u64);
         let result = lines.iter().rfind(|v| v["type"] == "result");
@@ -432,6 +433,7 @@ mod tests {
         let transcript = [
             event("rejected", 1),
             event("rejected", 1798718400),
+            event("allowed_warning", 1798999999),
             event("allowed", 2),
             r#"{"type":"result","result":"You've hit your 5-hour limit · resets 8:50pm (Europe/London)"}"#.to_string(),
         ];
