@@ -369,17 +369,18 @@ fn at_limit(report: &str) -> bool {
         && report.lines().next().is_some_and(|l| l.contains(" limit"))
 }
 
-/// The time until which the tick starts no runs, in seconds since 1970: the end of the wait
-/// after the newest run that stopped at the usage limit.
+/// The time until which the tick starts no runs, in seconds since 1970: the latest end of the
+/// waits after the runs that stopped at the usage limit. The limit is for the whole subscription,
+/// so a later stop with an earlier end does not end the wait of an earlier stop.
 fn paused_until(store: &Store) -> Result<u64> {
     let filter = event::Filter {
         kind: Some("run.limited".to_string()),
-        limit: Some(1),
         ..Default::default()
     };
     Ok(event::list(store, &filter)?
-        .first()
-        .and_then(|e| e.data["until"].as_u64())
+        .iter()
+        .filter_map(|e| e.data["until"].as_u64())
+        .max()
         .unwrap_or(0))
 }
 
