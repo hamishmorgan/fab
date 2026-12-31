@@ -52,6 +52,10 @@ pub struct Output {
     /// The cost of the run, as the agent gives it: `cost_usd`, `turns`, and `duration_ms`.
     #[serde(default)]
     pub usage: serde_json::Value,
+    /// When the usage limit that stopped the agent resets, in seconds since 1970, if the agent
+    /// gives it.
+    #[serde(default)]
+    pub resets_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,6 +89,8 @@ pub trait Runner {
 pub struct Settings {
     /// The most runs at the same time.
     pub slots: usize,
+    /// The time of the tick, in seconds since 1970.
+    pub now: u64,
 }
 
 /// The branch of a task.
@@ -102,7 +108,9 @@ pub fn tick(
     // An error of one task stops only that task: the tick records it, and goes on.
     for run in session::open_runs(store)? {
         let result = match runner.state(&run) {
-            Ok(RunState::Ended(exit, output)) => finish(store, forge, &run, exit, output),
+            Ok(RunState::Ended(exit, output)) => {
+                finish(store, forge, &run, exit, output, settings.now)
+            }
             Ok(RunState::Running) => Ok(()),
             Err(err) => Err(err),
         };
@@ -112,6 +120,10 @@ pub fn tick(
     }
     let running: Vec<i64> = session::open_runs(store)?.iter().map(|r| r.task).collect();
     let mut busy = running.len();
+    // The usage limit is for the whole subscription, so no task starts a run until it resets.
+    if settings.now < paused_until(store)? {
+        busy = busy.max(settings.slots);
+    }
     let mut merged = false;
     for task in task::list(store, task::States::Open)? {
         if running.contains(&task.id) {
@@ -133,10 +145,11 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
         subject: Some(task::subject(task)),
         ..Default::default()
     };
-    // A failed start records the start and the end of its run, so look past them.
+    // A failed start records the start and the end of its run, and a failed retry after the usage
+    // limit records the limit again, so look past them.
     let again = event::list(store, &filter)?
         .iter()
-        .rfind(|e| e.kind != "run.started" && e.kind != "run.ended")
+        .rfind(|e| !["run.started", "run.ended", "run.limited"].contains(&e.kind.as_str()))
         .is_some_and(|e| e.kind == "tick.failed" && e.data["error"] == error.as_str());
     record(store, task, "tick.failed", json!({"error": error}))?;
     let open = decision::for_task(store, task)?
@@ -210,6 +223,21 @@ fn step(
         // The builder had a chance to act on the answers, so the tick can ask again.
         session::set(store, ACTOR, id, Field::AskedHead, "")?;
         *busy += 1;
+        return Ok(());
+    }
+    if let Some(why) = limited(store, id)? {
+        // The run did not do its work, so the same session resumes it, with the same reason.
+        if *busy < settings.slots {
+            let session = session.expect("a run has a session");
+            if let Err(err) = begin(store, runner, &session, &task, &why, LIMITED) {
+                // A retry that did not start did not do the work either, so the next tick tries
+                // again, with no wait.
+                let data = json!({"run": null, "reason": why, "until": settings.now});
+                record(store, id, "run.limited", data)?;
+                return Err(err);
+            }
+            *busy += 1;
+        }
         return Ok(());
     }
     let Some(session) = session else {
@@ -323,6 +351,52 @@ fn step(
     Ok(())
 }
 
+/// How long the tick waits after a run stopped at the usage limit, when the run gives no time
+/// of the reset, in seconds.
+const WAIT: u64 = 1800;
+
+/// The prompt that resumes a run that stopped at the usage limit.
+const LIMITED: &str = "Your last run stopped at the usage limit of the subscription, and the limit has \
+reset. Continue the work that your last prompt asked for. Commit, run checks/all.sh, and stop. \
+Your final message is your report.";
+
+/// The report of the agent says that it stopped at a usage limit, for example
+/// "You've hit your 5-hour limit · resets 8:50pm (Europe/London)". The agent gives the reset
+/// time in a time zone, and the fab has no time zone database, so the runner gives the reset time
+/// from the rate limit events of the transcript, in [`Output::resets_at`].
+fn at_limit(report: &str) -> bool {
+    report.starts_with("You've hit your ")
+        && report.lines().next().is_some_and(|l| l.contains(" limit"))
+}
+
+/// The time until which the tick starts no runs, in seconds since 1970: the end of the wait
+/// after the newest run that stopped at the usage limit.
+fn paused_until(store: &Store) -> Result<u64> {
+    let filter = event::Filter {
+        kind: Some("run.limited".to_string()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    Ok(event::list(store, &filter)?
+        .first()
+        .and_then(|e| e.data["until"].as_u64())
+        .unwrap_or(0))
+}
+
+/// The reason of the newest run of a task, if the run stopped at the usage limit and has not
+/// been resumed.
+fn limited(store: &Store, task: i64) -> Result<Option<String>> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        ..Default::default()
+    };
+    Ok(event::list(store, &filter)?
+        .iter()
+        .rfind(|e| e.kind == "run.started" || e.kind == "run.limited")
+        .filter(|e| e.kind == "run.limited")
+        .and_then(|e| e.data["reason"].as_str().map(str::to_string)))
+}
+
 /// The end of the prompt of each resume.
 const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. If your attempts do not \
 narrow the problem, do not try more of the same: write a decision to $FAB_OUT/decision.json, and \
@@ -426,6 +500,7 @@ fn finish(
     run: &Run,
     exit: Option<i64>,
     output: Output,
+    now: u64,
 ) -> Result<()> {
     let id = run.task;
     let session = session::get(store, id)?.expect("a run has a session");
@@ -478,6 +553,15 @@ fn finish(
     }
     if let Some(d) = &output.decision {
         decision::ask(store, &actor, id, d)?;
+    } else if at_limit(&output.report) {
+        // The cause is the subscription, not the work, so the owner gets no question.
+        let until = output.resets_at.filter(|&t| t > now).unwrap_or(now + WAIT);
+        record(
+            store,
+            id,
+            "run.limited",
+            json!({"run": run.id, "reason": run.reason, "until": until}),
+        )?;
     } else if !has_pr && added.is_empty() {
         let question = format!(
             "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nHow does the builder continue?",

@@ -24,6 +24,8 @@ pub struct Event {
 #[derive(Debug, Default)]
 pub struct Filter {
     pub subject: Option<String>,
+    /// Only events of this kind, for example `run.limited`.
+    pub kind: Option<String>,
     /// Only events with a larger id. A reader that polls gives the last id it read.
     pub after: Option<i64>,
     /// Only events with a smaller id. A reader that pages back gives the oldest id it read.
@@ -51,10 +53,16 @@ pub(crate) fn record(
 pub fn list(store: &Store, filter: &Filter) -> Result<Vec<Event>> {
     let mut stmt = store.conn().prepare(
         "SELECT id, at, actor, kind, subject, data FROM events
-         WHERE (?1 IS NULL OR subject = ?1) AND id > coalesce(?2, 0)
-         AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT coalesce(?4, -1)",
+         WHERE (?1 IS NULL OR subject = ?1) AND (?5 IS NULL OR kind = ?5)
+         AND id > coalesce(?2, 0) AND (?3 IS NULL OR id < ?3) ORDER BY id DESC LIMIT coalesce(?4, -1)",
     )?;
-    let params = params![filter.subject, filter.after, filter.before, filter.limit];
+    let params = params![
+        filter.subject,
+        filter.after,
+        filter.before,
+        filter.limit,
+        filter.kind
+    ];
     let mut events = stmt
         .query_map(params, from_row)?
         .collect::<Result<Vec<_>, _>>()?;
