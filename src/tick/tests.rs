@@ -901,3 +901,22 @@ fn a_retry_after_the_usage_limit_that_fails_each_time_goes_to_the_owner_once() {
     fab.tick();
     assert_eq!(fab.open_decisions().len(), 1);
 }
+
+#[test]
+fn a_later_stop_at_the_usage_limit_with_an_earlier_reset_does_not_end_the_pause() {
+    let mut fab = Fab::new();
+    let one = fab.add("One");
+    let two = fab.add("Two");
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(one, None, limited(Some(fab.now + 5 * 3600)));
+    fab.tick();
+    fab.end(two, None, limited(None));
+    fab.tick();
+    fab.now += WAIT;
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.now += 5 * 3600 - WAIT;
+    fab.tick();
+    assert_eq!(fab.starts(), 4);
+}
