@@ -4,15 +4,21 @@
 
 ## Run the fab
 
-The host needs nix, `gh` with a login that can push to the repository, `claude`, and user namespaces for bubblewrap.
+The host needs nix, `gh`, `claude`, and user namespaces for bubblewrap. The tick uses `gh` and `git` with a GitHub account of the fab, not the account of the owner, because GitHub does not let an account review its own pull request.
 
 1. Clone the repository to the state directory: `git clone https://github.com/hamishmorgan/fab ~/.local/share/fab/repo`.
 2. Make a token for the builder with `claude setup-token`. Put it in `~/.config/fab/env` as the line `FAB_OAUTH_TOKEN=<token>`, and make the file private with `chmod 600`.
-3. Start the loop as a user service:
+3. Make a GitHub account for the fab. As the owner, invite it as a collaborator on the repository with the role Write, not Admin. As the account of the fab, accept the invitation.
+4. As the account of the fab, make a classic personal access token with the scopes `public_repo` and `workflow`. Put it in `~/.config/fab/gh.env` as the line `GH_TOKEN=<token>`, and make the file private with `chmod 600`.
+5. Run `gh auth setup-git`, so that `git push` gets its credentials from `gh`. `gh` uses `GH_TOKEN` before its own login, so the tick acts as the account of the fab.
+6. Start the loop as a user service. The service gets `GH_TOKEN` from the file:
 
    ```sh
    systemd-run --user --unit fab --working-directory ~/.local/share/fab/repo \
+     -p EnvironmentFile=$HOME/.config/fab/gh.env \
      nix develop --command factory/loop.sh
    ```
+
+The sandbox of a builder gets a new environment, so the builder does not get `GH_TOKEN`.
 
 The loop builds the command `fab` at `~/.local/share/fab/repo/target/release/fab`. Put that directory on `PATH`, and set `FAB_ACTOR=owner`. To give work to the fab, add a task: `fab task add --title "<title>" --body "<goal>"`. To see what the fab does, run `fab task list`, `fab decision list`, and `fab events`. To answer a decision, run `fab decision answer <id> "<answer>"`. To approve a change to a protected path, approve its pull request on GitHub as `FAB_OWNER`. The log is in `journalctl --user -u fab`. Each task has a directory in `~/.local/share/fab/tasks/`, with the clone of the builder, and the prompt, the transcript, and the exit status of each run. To pause the fab, create `~/.local/share/fab/pause`. To stop it, run `systemctl --user stop fab`.
