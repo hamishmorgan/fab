@@ -60,7 +60,7 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
     tree(&mut html, &tasks, &roots);
 
     html.raw("<h2>Newest events</h2>\n<p>");
-    html.link("/events", "All events").raw("</p>\n");
+    html.link("/events", "More events").raw("</p>\n");
     let newest = event::Filter {
         limit: Some(EVENTS),
         ..Default::default()

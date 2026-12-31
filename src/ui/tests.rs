@@ -145,7 +145,7 @@ fn a_task_that_does_not_exist_is_not_found() {
 }
 
 #[test]
-fn the_events_page_has_all_events_newest_first_and_a_filter_by_subject() {
+fn the_events_page_has_the_events_newest_first_and_a_filter_by_subject() {
     let mut f = fixture();
     let one = f.task("One", "", None);
     let two = f.task("Two", "", None);
@@ -163,6 +163,29 @@ fn the_events_page_has_all_events_newest_first_and_a_filter_by_subject() {
 }
 
 #[test]
+fn the_events_page_has_one_page_of_events_and_a_link_to_older_events() {
+    let mut f = fixture();
+    let one = f.task("One", "", None);
+    f.task("Two", "", None);
+    // Events 3 and later are about task 1.
+    for _ in 0..events::PAGE {
+        session::forget_pr(&mut f.store, "tester", one).unwrap();
+    }
+    let newest = i64::from(events::PAGE) + 2;
+    let page = f.page("/events");
+    at(&page, &format!("<tr><td>{newest}</td>"));
+    assert!(!page.contains("<tr><td>2</td>"), "{page}");
+    at(&page, "href=\"/events?before=3\"");
+    // The link to older events keeps the subject.
+    let page = f.page("/events?subject=task%2F1");
+    at(&page, "href=\"/events?subject=task%2F1&amp;before=3\"");
+    let page = f.page("/events?subject=task%2F1&before=3");
+    at(&page, "<tr><td>1</td>");
+    assert!(!page.contains("<tr><td>2</td>"), "{page}");
+    assert!(!page.contains("before="), "{page}");
+}
+
+#[test]
 fn a_query_is_decoded() {
     assert_eq!(
         param("a=1&subject=task%2F4+x%", "subject").unwrap(),
@@ -170,6 +193,8 @@ fn a_query_is_decoded() {
     );
     assert_eq!(decode("%+1%zz%41"), "% 1%zzA");
     assert_eq!(param("a=1", "subject"), None);
+    assert_eq!(encode("task/1 & x"), "task%2F1%20%26%20x");
+    assert_eq!(decode(&encode("ä+%")), "ä+%");
 }
 
 /// A transcript in the form of the agent: the start, a message, a tool call, its result, and the
