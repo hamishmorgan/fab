@@ -95,7 +95,7 @@ pub struct Settings {
 
 /// The branch of a task.
 pub fn branch(task: i64) -> String {
-    format!("fab/task-{task}")
+    format!("task/{task}")
 }
 
 /// Runs one tick.
@@ -432,6 +432,10 @@ fn finish(
     let id = run.task;
     let session = session::get(store, id)?.expect("a run has a session");
     let task = task::show(store, id)?.task;
+    if task.state != "open" {
+        // The owner dropped the task while its builder ran: keep only the record of the run.
+        return session::end_run(store, ACTOR, run, exit, &output.usage, &output.report);
+    }
     let pushed = forge.push(run, &branch(id))?;
     let has_pr = match (&pushed, session.pr) {
         (Some(head), None) => {

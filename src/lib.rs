@@ -1,4 +1,4 @@
-//! The library of the fab: the only writer of the store, and the records in it.
+//! The library of the fab: the store and its only writer, the trust record, the gate, and the tick.
 //!
 //! Each change is one transaction that also records an [`event`]. The command `fab` calls this
 //! library.

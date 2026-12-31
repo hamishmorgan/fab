@@ -78,7 +78,7 @@ pub fn ask_approval(
         Some(head),
         question,
         &options,
-        None,
+        Some("merge: the gate asks only when the checks and the review passed on this commit"),
     )
 }
 

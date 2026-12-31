@@ -1,12 +1,11 @@
 //! The runner of builders: each run is an agent in a bubblewrap sandbox, as a process that lives
 //! on after the tick ends.
 //!
-//! The sandbox makes the host read-only, and hides the home directories of users and of root, and
-//! the runtime directories of users, where keys, tokens, and agent sockets are. Of the host, only
-//! the clone of the task, the home of the agent, and the output directory of the run are writable.
-//! `/tmp`, `/home`, `/root`, and `/run/user` are empty and private. The mirror is read-only, so
-//! that the builder can fetch the newest default branch. The builder gets no GitHub credentials.
-//! The network is open.
+//! The sandbox makes the host read-only. `/tmp`, `/home`, `/root`, `/run/user`, and the home of the
+//! user of the tick, where keys, tokens, and agent sockets are, are empty and private. Of the host,
+//! only the clone of the task, the home of the agent, and the output directory of the run are
+//! writable. The mirror is read-only, so that the builder can fetch the newest default branch. The
+//! builder gets no GitHub credentials. The network is open.
 //!
 //! `systemd-run --user` could supervise the runs. The fab does not use it, because `setsid` needs no
 //! session bus, and keeps all the state of a run in the directory of the run, where the tick
@@ -146,6 +145,15 @@ echo $? > "$RUN/exit"
                 "--tmpfs",
                 "/root",
             ])
+            // The home of the user of the tick holds the credentials of the forge. Hide it before the
+            // binds, which can be in it.
+            .args(
+                std::env::var_os("HOME")
+                    .and_then(|home| exposed(Path::new(&home)))
+                    .map(|home| ["--tmpfs".to_string(), home.display().to_string()])
+                    .into_iter()
+                    .flatten(),
+            )
             .args(bind("--ro-bind", &package))
             .args(bind("--ro-bind", &self.layout.mirror()))
             .args(bind("--bind", &clone))
@@ -207,6 +215,13 @@ echo $? > "$RUN/exit"
         // host lost the run.
         ended(exit().flatten())
     }
+}
+
+/// The real path of a home directory that the fixed mounts of the sandbox do not hide.
+fn exposed(home: &Path) -> Option<PathBuf> {
+    let home = home.canonicalize().ok()?;
+    let hidden = ["/home", "/root", "/run/user", "/tmp"];
+    (!hidden.iter().any(|dir| home.starts_with(dir))).then_some(home)
 }
 
 fn bind(flag: &str, path: &Path) -> [String; 3] {
@@ -301,6 +316,15 @@ mod tests {
             output.usage,
             serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9})
         );
+    }
+
+    #[test]
+    fn a_home_outside_the_hidden_directories_is_exposed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(exposed(dir.path()), None, "/tmp is hidden");
+        assert_eq!(exposed(Path::new("/root")), None);
+        assert_eq!(exposed(Path::new("/does/not/exist")), None);
+        assert_eq!(exposed(Path::new("/var")), Some(PathBuf::from("/var")));
     }
 
     #[test]

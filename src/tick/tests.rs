@@ -255,7 +255,7 @@ fn the_commits_of_a_run_open_a_pull_request_with_the_goal() {
     let opened = fab.forge.opened.borrow();
     assert_eq!(opened.len(), 1);
     let (branch, title, body) = &opened[0];
-    assert_eq!(branch, "fab/task-1");
+    assert_eq!(branch, "task/1");
     assert_eq!(title, "One");
     assert!(body.starts_with("## Goal\n\nTask 1: One\n\nThe body."));
     assert!(
@@ -643,4 +643,17 @@ fn a_run_without_new_commits_posts_no_report() {
     fab.end(1, Some("h1"), Fab::report("Nothing to fix."));
     fab.tick();
     assert!(fab.forge.comments.borrow().is_empty());
+}
+
+#[test]
+fn the_run_of_a_dropped_task_opens_no_pull_request() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    task::done(&mut fab.store, "owner", task).unwrap();
+    fab.end(task, Some("h1"), Fab::report("Done."));
+    fab.tick();
+    assert!(fab.forge.opened.borrow().is_empty());
+    assert!(fab.open_decisions().is_empty());
+    assert!(session::open_runs(&fab.store).unwrap().is_empty());
 }
