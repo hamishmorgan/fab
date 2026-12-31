@@ -22,6 +22,12 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The author of the commits of a builder: the GitHub account that the tick pushes as.
+pub struct Author {
+    pub name: String,
+    pub email: String,
+}
+
 /// Runs builders in bubblewrap sandboxes.
 pub struct Sandbox {
     pub layout: Layout,
@@ -33,6 +39,7 @@ pub struct Sandbox {
     pub model: String,
     /// The time limit of one run, as for timeout(1).
     pub timeout: String,
+    pub author: Author,
 }
 
 /// The script that runs in the sandbox: a merge of the branch of the task from the mirror, the
@@ -105,7 +112,10 @@ impl Runner for Sandbox {
         std::fs::create_dir_all(&out)?;
         std::fs::write(
             home.join(".gitconfig"),
-            "[user]\n\tname = fab\n\temail = fab@users.noreply.github.com\n",
+            format!(
+                "[user]\n\tname = {}\n\temail = {}\n",
+                self.author.name, self.author.email
+            ),
         )?;
         let prompt_file = dir.join("prompt.md");
         std::fs::write(&prompt_file, prompt)?;
@@ -462,6 +472,10 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
             token: "not a token".into(),
             model: "a-model".into(),
             timeout: "1m".into(),
+            author: Author {
+                name: "a-bot".into(),
+                email: "1+a-bot@users.noreply.github.com".into(),
+            },
         };
         (root, sandbox, seed)
     }
@@ -503,6 +517,16 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
         assert_eq!(exit, Some(0));
         assert_eq!(output.tasks.len(), 1);
         assert!(sandbox.layout.out(7, 1).join("change.bundle").exists());
+        let author = Command::new("git")
+            .arg("-C")
+            .arg(sandbox.layout.checkout(7))
+            .args(["log", "-1", "--format=%an <%ae>"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&author.stdout).trim(),
+            "a-bot <1+a-bot@users.noreply.github.com>"
+        );
     }
 
     #[test]

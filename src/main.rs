@@ -185,6 +185,7 @@ fn run(cli: Cli) -> Result<()> {
                 token: token()?,
                 model,
                 timeout,
+                author: forge.author()?,
             };
             let settings = tick::Settings { slots };
             tick::tick(&mut store, &forge, &runner, &settings)?;
