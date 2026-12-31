@@ -291,6 +291,16 @@ pub fn which(program: &str) -> Result<PathBuf> {
         .with_context(|| format!("cannot find the real path of {program}"))
 }
 
+/// Removes the token of the agent from `text`. A token has only characters that JSON and HTML do
+/// not escape.
+pub fn redact(text: &str, token: &str) -> String {
+    if token.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(token, "[the token of the agent]")
+    }
+}
+
 /// The number of lines at the end of agent.err that the report of a run with no report gives.
 const ERR_LINES: usize = 20;
 
@@ -299,14 +309,8 @@ const ERR_LINES: usize = 20;
 fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
     let mut output = Output::default();
     // The agent has the token in its environment. The text of the builder goes to the forge, so
-    // the token goes out of it. A token has only characters that JSON does not escape.
-    let redact = |text: String| {
-        if token.is_empty() {
-            text
-        } else {
-            text.replace(token, "[the token of the agent]")
-        }
-    };
+    // the token goes out of it.
+    let redact = |text: String| redact(&text, token);
     let read = |path: PathBuf| std::fs::read_to_string(path).map(redact);
     if let Ok(transcript) = read(dir.join("transcript.jsonl")) {
         let result = transcript

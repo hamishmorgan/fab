@@ -63,6 +63,19 @@ enum Command {
         #[arg(long, env = "FAB_BUILD_TIMEOUT", default_value = "60m")]
         timeout: String,
     },
+    /// Serve read-only web pages about the store and the runs. Prints the URL, and then serves
+    /// without end.
+    #[command(
+        after_help = "The UI removes the token of the agent from the text that it shows, so it needs the token, as the tick does: in FAB_OAUTH_TOKEN, or in the line FAB_OAUTH_TOKEN= of ~/.config/fab/env. To reach the UI from another host, use an SSH tunnel: ssh -L 7070:127.0.0.1:7070 <host>."
+    )]
+    Ui {
+        /// The address to listen on. It must be a loopback address.
+        #[arg(long, env = "FAB_UI_ADDR", default_value = "127.0.0.1:7070")]
+        addr: std::net::SocketAddr,
+        /// The repository on GitHub, as owner/name, for the links to pull requests.
+        #[arg(long, env = "FAB_REPO")]
+        repo: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -121,13 +134,29 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let mut store = Store::open(&cli.store.map_or_else(default_store, Ok)?)?;
+    let path = cli.store.map_or_else(default_store, Ok)?;
+    if let Command::Ui { addr, repo } = cli.command {
+        // The UI only reads, so it opens the store read-only, and does not make it.
+        Store::open_read_only(&path)?;
+        let home = layout::default_home().context("set FAB_HOME or HOME")?;
+        let ui = fab::ui::Ui {
+            store: path,
+            layout: Layout { home },
+            token: token()?,
+            repo,
+        };
+        return fab::ui::serve(&ui, addr, |addr| {
+            print(&serde_json::json!({"url": format!("http://{addr}/")}))
+        });
+    }
+    let mut store = Store::open(&path)?;
     let actor = || {
         cli.actor
             .as_deref()
             .context("a change needs an actor: set --actor or FAB_ACTOR, for example to owner")
     };
     match cli.command {
+        Command::Ui { .. } => unreachable!("the UI returns before the store opens to write"),
         Command::Task(command) => match command {
             TaskCommand::Add {
                 title,
