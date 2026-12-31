@@ -29,13 +29,22 @@ pub trait Forge {
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64>;
     fn comment(&self, number: i64, body: &str) -> Result<()>;
     /// Merges the default branch into the branch of a pull request.
-    fn update(&self, number: i64) -> Result<()>;
+    fn update(&self, number: i64) -> Result<Update>;
     /// Asks the owner to review a pull request.
     fn request_review(&self, number: i64) -> Result<()>;
     /// Merges a pull request, only if its head is still `head`.
     fn merge(&self, number: i64, head: &str) -> Result<()>;
     /// What the builder needs to know to fix the step: a log of the failed checks, or the review.
     fn feedback(&self, number: i64, step: &Step) -> Result<String>;
+}
+
+/// The result of an update of a pull request.
+#[derive(Debug, PartialEq)]
+pub enum Update {
+    Done,
+    /// The default branch conflicts with the branch of the pull request, so the forge did not
+    /// update it.
+    Conflict,
 }
 
 /// What a run of the builder left.
@@ -267,7 +276,11 @@ fn step(
     };
     let state = forge.pull_request(pr)?;
     let head = state.head.clone();
-    let step = gate::step(&state);
+    let mut step = gate::step(&state);
+    // GitHub can refuse the update for a conflict before it says that the pull request conflicts.
+    if matches!(step, Step::Update) && forge.update(pr)? == Update::Conflict {
+        step = Step::FixConflict;
+    }
     match step {
         Step::Merged => {
             task::done(store, ACTOR, id)?;
@@ -314,7 +327,6 @@ fn step(
             }
         }
         Step::Update => {
-            forge.update(pr)?;
             record(store, id, "pr.updated", json!({"pr": pr, "head": head}))?;
         }
         Step::Owner(why) => {
