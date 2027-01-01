@@ -129,7 +129,19 @@ pub fn for_task(store: &Store, task: i64) -> Result<Vec<Decision>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn subject(id: i64) -> String {
+/// Decision `id`, or none if it does not exist.
+pub fn get(store: &Store, id: i64) -> Result<Option<Decision>> {
+    Ok(store
+        .conn()
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM decisions WHERE id = ?1"),
+            [id],
+            from_row,
+        )
+        .optional()?)
+}
+
+pub(crate) fn subject(id: i64) -> String {
     format!("decision/{id}")
 }
 
