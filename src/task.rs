@@ -149,9 +149,9 @@ fn close(store: &mut Store, actor: &str, id: i64, state: &str, data: &Value) -> 
     })
 }
 
-/// Marks a task as done in a transaction.
-pub(crate) fn done_in(tx: &Transaction, actor: &str, id: i64) -> Result<()> {
-    close_in(tx, actor, id, "done", &json!({}))
+/// Marks a task as dropped in a transaction. The event keeps the reason.
+pub(crate) fn drop_in(tx: &Transaction, actor: &str, id: i64, reason: &str) -> Result<()> {
+    close_in(tx, actor, id, "dropped", &json!({"reason": reason}))
 }
 
 fn close_in(tx: &Transaction, actor: &str, id: i64, state: &str, data: &Value) -> Result<()> {
