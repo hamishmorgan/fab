@@ -5,6 +5,7 @@
 //! Each request opens the store read-only, and closes it at the end, so the UI holds no lock and
 //! no old view of the store between requests.
 
+mod decisions;
 mod events;
 mod html;
 mod objective;
@@ -74,6 +75,16 @@ impl Ui {
         }
         if let Some(id) = id(path, "/objectives/") {
             return Ok(objective::page(self, store, id)?.map(ok));
+        }
+        if path == "/decisions" {
+            return Ok(Some(ok(decisions::list(
+                self,
+                store,
+                param(query, "state"),
+            )?)));
+        }
+        if let Some(id) = id(path, "/decisions/") {
+            return Ok(decisions::page(self, store, id)?.map(ok));
         }
         if path == "/routines" {
             return Ok(Some(ok(routine::list(self, store)?)));

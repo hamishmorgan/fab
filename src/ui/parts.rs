@@ -25,10 +25,13 @@ pub fn objective_link(html: &mut Html, id: i64, title: &str) {
     );
 }
 
-/// A decision: its question, options, recommendation, and answer.
+/// A decision: a link to its page, its question, options, recommendation, and answer.
 pub fn decision(html: &mut Html, d: &Decision) {
     html.raw("<div class=\"decision\"><h3>")
-        .text(&format!("Decision {}", d.id))
+        .link(
+            &format!("/decisions/{}", d.id),
+            &format!("Decision {}", d.id),
+        )
         .raw("</h3><div class=\"text\">")
         .text(&d.question)
         .raw("</div>");
@@ -90,10 +93,16 @@ pub fn events<'e>(html: &mut Html, events: impl Iterator<Item = &'e Event>) {
 /// The subject of an event, as a link to its page when it has one.
 fn subject(html: &mut Html, subject: &str) {
     let page = |prefix: &str| subject.strip_prefix(prefix)?.parse::<i64>().ok();
-    match (page("task/"), page("routine/"), page("objective/")) {
-        (Some(id), _, _) => html.link(&format!("/tasks/{id}"), subject),
-        (_, Some(id), _) => html.link(&format!("/routines/{id}"), subject),
-        (_, _, Some(id)) => html.link(&format!("/objectives/{id}"), subject),
+    match (
+        page("task/"),
+        page("routine/"),
+        page("objective/"),
+        page("decision/"),
+    ) {
+        (Some(id), _, _, _) => html.link(&format!("/tasks/{id}"), subject),
+        (_, Some(id), _, _) => html.link(&format!("/routines/{id}"), subject),
+        (_, _, Some(id), _) => html.link(&format!("/objectives/{id}"), subject),
+        (_, _, _, Some(id)) => html.link(&format!("/decisions/{id}"), subject),
         _ => html.text(subject),
     };
 }

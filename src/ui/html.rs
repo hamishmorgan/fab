@@ -46,7 +46,7 @@ impl<'a> Html<'a> {
             .text(title)
             .raw("</title><style>")
             .raw(STYLE)
-            .raw("</style></head><body><nav><a href=\"/\">Overview</a> <a href=\"/tasks\">Tasks</a> <a href=\"/routines\">Routines</a> <a href=\"/events\">Events</a></nav><h1>")
+            .raw("</style></head><body><nav><a href=\"/\">Overview</a> <a href=\"/tasks\">Tasks</a> <a href=\"/decisions\">Decisions</a> <a href=\"/routines\">Routines</a> <a href=\"/events\">Events</a></nav><h1>")
             .text(title)
             .raw("</h1>\n");
         page.out.push_str(&self.out);

@@ -395,6 +395,8 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
         &format!("/runs/{run}"),
         "/events",
         "/tasks",
+        "/decisions",
+        "/decisions/1",
     ]
     .iter()
     .map(|url| f.page(url))
@@ -454,5 +456,6 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
     at(&page, &format!("href=\"/tasks/{id}\""));
 }
 
+mod decisions;
 mod objectives;
 mod tasks;
