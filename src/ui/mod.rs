@@ -9,6 +9,7 @@ mod events;
 mod html;
 mod overview;
 mod parts;
+mod restart;
 mod routine;
 mod run;
 mod server;
@@ -22,6 +23,7 @@ use anyhow::Result;
 use html::Html;
 use std::path::PathBuf;
 
+pub use restart::Binary;
 pub use server::serve;
 
 /// What the UI reads.
