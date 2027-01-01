@@ -9,7 +9,7 @@ The other decisions of the charter say how the fab works; this decision says wha
 Each concept is a record in the store, the SQLite file of the fab, or a file in a repository. Code makes each change of state.
 
 - A **project** is a record in the store for one repository, which has its own charter and trust record. The fab is a project, and it can have more projects. The charter of the fab governs how the fab works on each project. The charter of another project governs only the code of that project, and does not override the charter of the fab.
-- A **task** is one job for one agent in one role. A task has a goal, a project, a state, and an actor, who added it. It can have a parent, and it can wait for other tasks. The task of a builder is one change, which merges as one pull request.
+- A **task** is one job for one agent in one role. A task has a goal, a project, a state, and an actor, who added it. It can have a parent, and it can wait for other tasks.
 - A **decision in the store** is a question for the owner, as [questions for the owner](owner-questions.md) says. Only the owner answers it.
 - An **objective** is a state that a project keeps, in prose. An assessment judges it against the repository and the history of the fab, and adds tasks toward it when it does not hold. The fab assesses each objective at two times: on a schedule, so that it finds a regression, and when the last open task that its assessments added is done.
 - A **routine** is a trigger, a schedule or an event, and a template for a task.
@@ -18,7 +18,7 @@ Each concept is a record in the store, the SQLite file of the fab, or a file in 
 ### Components
 
 - **The store** has one library as its only writer. The library checks each change, and records its event in the same transaction.
-- **The command `fab`** controls each part of the store for the owner. Overseer agents, as [overseers](overseers.md) says, use it for each action except an answer to a decision in the store and the acceptance of a change, which only the owner gives. Each command that changes the store records an event with its actor.
+- **The command `fab`** controls each part of the store for the owner. Overseer agents, as [overseers](overseers.md) says, use it for each action except an answer to a decision in the store, the drop of a task, and the acceptance of a change, which only the owner gives. Each command that changes the store records an event with its actor.
 - **The tick** fires the routines, starts and resumes agents, and takes the next step for each task. It runs one agent in each slot at most, and the number of slots is a setting from 2 to 4. It stops starting runs on a subscription while the usage limit of that subscription is reached. A loop runs the tick on the host, as a service that starts when the host starts.
 - **The sandbox** runs one agent in its own checkout, with no credentials for the forge.
 - **The review** runs in CI after the checks, with one reviewer for each lens, a file in `review/lenses/` that names one aspect to check. A reviewer has only tools that read files. The review sets a required status.
@@ -29,7 +29,7 @@ Each concept is a record in the store, the SQLite file of the fab, or a file in 
 
 Each agent of the fab has one role. Overseer agents are not agents of the fab. The roles are:
 
-- A **builder** makes the change of a task, on the branch of that task, and owns its pull request until it merges: it fixes the failed checks, the blocking findings, and the conflicts.
+- A **builder** makes the change of a task, which merges as one pull request, on the branch of that task, and owns its pull request until it merges: it fixes the failed checks, the blocking findings, and the conflicts.
 - An **assessor** judges an objective, and commits nothing.
 - An **auditor** reviews the history of the fab since its last run: the tasks, the runs and their transcripts, the checks, the reviews, the decisions in the store, and the merges. It adds a task for each problem that it finds, and a decision in the store for each question that only the owner can answer.
 - A **reviewer** checks one aspect of a change, without the conclusions of the builder, as [independent review](independent-review.md) says.
