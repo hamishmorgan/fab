@@ -65,6 +65,9 @@ pub struct Output {
     /// a task that assesses no objective.
     #[serde(default)]
     pub assessment: Option<objective::Assessment>,
+    /// The run left commits that the default branch does not have.
+    #[serde(default)]
+    pub commits: bool,
     /// The cost of the run, as the agent gives it: `cost_usd`, `turns`, and `duration_ms`.
     #[serde(default)]
     pub usage: serde_json::Value,
@@ -616,7 +619,16 @@ fn finish(
     if let (Some(assessment), Some(_)) = (&output.assessment, objective) {
         check_waits(store, "assessment.json", &assessment.tasks)?;
     }
-    let pushed = forge.push(run, &branch(id))?;
+    // An assessment judges the default branch, so the commits of its builder go nowhere, and the
+    // task is done when the tick records its assessment.
+    anyhow::ensure!(
+        objective.is_none() || !output.commits,
+        "the builder made commits, but a task that assesses an objective makes no commits, so the tick pushed nothing and recorded nothing of the run"
+    );
+    let pushed = match objective {
+        Some(_) => None,
+        None => forge.push(run, &branch(id))?,
+    };
     let has_pr = match (&pushed, session.pr) {
         (Some(head), None) => {
             let body = format!(

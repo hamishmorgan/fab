@@ -11,6 +11,8 @@ struct FakeForge {
     prs: RefCell<HashMap<i64, gate::PullRequest>>,
     /// The head of the newest bundle of each task, which stays until a run makes a new one.
     pushes: RefCell<HashMap<i64, String>>,
+    /// The tasks of the runs whose commits the tick pushed.
+    pushed: RefCell<Vec<i64>>,
     /// The next open fails.
     fail_open: std::cell::Cell<bool>,
     /// The next comment fails.
@@ -43,6 +45,7 @@ impl Forge for FakeForge {
         }))
     }
     fn push(&self, run: &Run, _branch: &str) -> Result<Option<String>> {
+        self.pushed.borrow_mut().push(run.task);
         Ok(self.pushes.borrow().get(&run.task).cloned())
     }
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64> {
@@ -180,7 +183,7 @@ impl Fab {
     }
 
     /// Ends the newest run of `task`, with `push` as the head that its commits make.
-    fn end(&self, task: i64, push: Option<&str>, output: Output) {
+    fn end(&self, task: i64, push: Option<&str>, mut output: Output) {
         let run = self
             .runner
             .started
@@ -193,6 +196,8 @@ impl Fab {
         if let Some(head) = push {
             self.forge.pushes.borrow_mut().insert(task, head.into());
         }
+        // As the bundle in the sandbox, the commits stay until the default branch has them.
+        output.commits = self.forge.pushes.borrow().contains_key(&task);
         self.runner
             .ended
             .borrow_mut()
@@ -1231,6 +1236,36 @@ fn the_first_prompt_of_an_assessment_asks_for_no_commits() {
     assert!(prompt.contains("Never read the transcripts of agent sessions"));
     assert!(prompt.contains("\"after_entries\" (an array of the positions of earlier entries"));
     assert!(prompt.contains("$FAB_OUT/decision.json"));
+}
+
+#[test]
+fn an_assessment_pushes_nothing() {
+    let mut fab = Fab::new();
+    let (_, task) = assessing(&mut fab);
+    fab.end(task, None, assessed(true, &[]));
+    fab.tick();
+    assert!(fab.forge.pushed.borrow().is_empty());
+}
+
+#[test]
+fn an_assessment_that_makes_commits_pushes_nothing_and_goes_to_the_owner() {
+    let mut fab = Fab::new();
+    let (id, task) = assessing(&mut fab);
+    fab.end(task, Some("h1"), assessed(true, &[]));
+    fab.tick();
+    assert!(fab.forge.pushed.borrow().is_empty());
+    assert!(fab.forge.opened.borrow().is_empty());
+    assert_eq!(fab.failures(), 1);
+    assert_eq!(objective(&fab, id).state, "unknown");
+    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "open");
+    // The same error twice goes to the owner, and ends the run.
+    fab.tick();
+    let decisions = fab.open_decisions();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].task, task);
+    assert!(decisions[0].question.contains("makes no commits"));
+    assert!(session::open_runs(&fab.store).unwrap().is_empty());
+    assert!(fab.forge.opened.borrow().is_empty());
 }
 
 #[test]
