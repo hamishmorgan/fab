@@ -181,10 +181,9 @@ impl Forge for GitHub {
     }
 
     fn push(&self, run: &Run, branch: &str) -> Result<Option<String>> {
-        let bundle = self.layout.out(run.task, run.id).join("change.bundle");
-        if !bundle.exists() {
+        let Some(bundle) = crate::sandbox::bundle(&self.layout.out(run.task, run.id))? else {
             return Ok(None);
-        }
+        };
         let mirror = self.layout.mirror();
         // A bundle is data: fetching it runs nothing from the clone of the builder.
         git(
@@ -674,6 +673,54 @@ mod tests {
             level(repo, &doc).unwrap(),
             Level::Standard,
             "only the changes of the branch count"
+        );
+    }
+
+    #[test]
+    fn a_bundle_that_is_not_a_regular_file_is_an_error_of_the_push() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            home: dir.path().to_path_buf(),
+        };
+        let forge = GitHub {
+            repo: "o/r".into(),
+            owner: "o".into(),
+            layout: layout.clone(),
+        };
+        let run = Run {
+            id: 1,
+            task: 7,
+            reason: "start".into(),
+            started_at: String::new(),
+            ended_at: None,
+            exit: None,
+        };
+        git(dir.path(), &["init", "-q", "--bare", "mirror.git"]).unwrap();
+        let out = layout.out(7, 1);
+        std::fs::create_dir_all(&out).unwrap();
+        assert_eq!(forge.push(&run, "task/7").unwrap(), None, "no bundle");
+        let bundle = out.join("change.bundle");
+        // A read of a FIFO with no writer blocks, so the push must not give it to git.
+        let status = Command::new("mkfifo").arg(&bundle).status().unwrap();
+        assert!(status.success());
+        assert!(forge.push(&run, "task/7").is_err(), "a FIFO");
+        std::fs::remove_file(&bundle).unwrap();
+        // A link to a valid bundle of the host: git fetches it, so the push must not.
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        commit(&repo, &[("a.md", "a\n")], "host");
+        let host = dir.path().join("host.bundle");
+        git(
+            &repo,
+            &["bundle", "create", "-q", &host.to_string_lossy(), "HEAD"],
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&host, &bundle).unwrap();
+        assert!(forge.push(&run, "task/7").is_err(), "a link");
+        assert!(
+            !layout.mirror().join("FETCH_HEAD").exists(),
+            "the mirror fetched nothing"
         );
     }
 
