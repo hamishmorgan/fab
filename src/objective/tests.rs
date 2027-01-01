@@ -156,7 +156,17 @@ fn a_retired_objective_is_not_assessed() {
     assert!(retired.retired_at.is_some());
     assert!(retire(&mut store, "owner", id).is_err());
     // Its open task is dropped, and its routine does not fire or start again.
-    assert_eq!(task::show(&store, task).unwrap().task.state, "done");
+    assert_eq!(task::show(&store, task).unwrap().task.state, "dropped");
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        kind: Some("task.dropped".into()),
+        ..Default::default()
+    };
+    let dropped = event::list(&store, &filter).unwrap();
+    assert_eq!(
+        dropped[0].data["reason"],
+        format!("Objective {id} is retired.")
+    );
     let routine = show(&store, id).unwrap().routines[0].id;
     assert_eq!(
         routine::show(&store, routine).unwrap().routine.state,

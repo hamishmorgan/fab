@@ -169,7 +169,7 @@ pub fn retire(store: &mut Store, actor: &str, id: i64) -> Result<Objective> {
             id,
         )?;
         for task in open {
-            task::done_in(tx, actor, task)?;
+            task::drop_in(tx, actor, task, &format!("Objective {id} is retired."))?;
         }
         get_in(tx, id)
     })

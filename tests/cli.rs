@@ -488,3 +488,93 @@ fn an_objective_can_be_added_listed_shown_and_retired() {
     let err = fab.fails(&["objective", "show", "9"]);
     assert!(err.contains("objective 9"), "{err}");
 }
+
+#[test]
+fn a_dropped_task_has_its_own_state_and_its_reason_in_its_event() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["task", "add", "--title", "Two"]);
+    fab.fails(&["task", "drop", "1"]);
+    fab.fails(&["task", "drop", "1", "--reason", ""]);
+    let dropped = fab.ok(&["task", "drop", "1", "--reason", "Task 2 does its work."]);
+    assert_eq!(dropped["state"], "dropped");
+    fab.fails(&["task", "drop", "1", "--reason", "Again."]);
+    fab.fails(&["task", "done", "1"]);
+    fab.fails(&["task", "drop", "9", "--reason", "No such task."]);
+
+    assert_eq!(ids(&fab.ok(&["task", "list"])), vec![2]);
+    assert_eq!(
+        ids(&fab.ok(&["task", "list", "--state", "dropped"])),
+        vec![1]
+    );
+    assert_eq!(
+        ids(&fab.ok(&["task", "list", "--state", "done"])),
+        Vec::<i64>::new()
+    );
+    let all = fab.ok(&["task", "list", "--state", "all"]);
+    assert_eq!(all[0]["state"], "dropped");
+
+    let events = fab.ok(&["events", "--subject", "task/1"]);
+    assert_eq!(events[1]["kind"], "task.dropped");
+    assert_eq!(events[1]["actor"], "tester");
+    assert_eq!(events[1]["data"]["reason"], "Task 2 does its work.");
+    assert_eq!(events.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_dropped_task_does_not_block_a_task_that_waits_for_it() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["task", "add", "--title", "Two", "--after", "1"]);
+    assert_eq!(fab.ok(&["task", "show", "2"])["task"]["waiting"], true);
+    fab.ok(&["task", "drop", "1", "--reason", "Not needed."]);
+    assert_eq!(fab.ok(&["task", "show", "2"])["task"]["waiting"], false);
+}
+
+#[test]
+fn an_edit_of_an_open_task_records_the_old_and_the_new_text() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One", "--body", "Old body."]);
+    fab.fails(&["task", "edit", "1"]);
+    let edited = fab.ok(&["task", "edit", "1", "--title", "New title"]);
+    assert_eq!(edited["title"], "New title");
+    assert_eq!(edited["body"], "Old body.");
+    let edited = fab.ok(&[
+        "task",
+        "edit",
+        "1",
+        "--title",
+        "Last title",
+        "--body",
+        "New body.",
+    ]);
+    assert_eq!(edited["title"], "Last title");
+    assert_eq!(edited["body"], "New body.");
+    assert_eq!(fab.ok(&["task", "show", "1"])["task"]["body"], "New body.");
+
+    let events = fab.ok(&["events", "--subject", "task/1"]);
+    assert_eq!(events[1]["kind"], "task.edited");
+    assert_eq!(events[1]["actor"], "tester");
+    assert_eq!(
+        events[1]["data"],
+        serde_json::json!({"title": {"old": "One", "new": "New title"}})
+    );
+    assert_eq!(
+        events[2]["data"],
+        serde_json::json!({
+            "title": {"old": "New title", "new": "Last title"},
+            "body": {"old": "Old body.", "new": "New body."},
+        })
+    );
+
+    fab.fails(&["task", "edit", "9", "--title", "No such task"]);
+    fab.ok(&["task", "done", "1"]);
+    fab.fails(&["task", "edit", "1", "--title", "Too late"]);
+    assert_eq!(
+        fab.ok(&["events", "--subject", "task/1"])
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+}

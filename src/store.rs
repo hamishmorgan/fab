@@ -116,6 +116,23 @@ CREATE TABLE objectives (
 -- The objective that the tasks of the routine assess.
 ALTER TABLE routines ADD COLUMN objective INTEGER REFERENCES objectives (id);
 "#,
+    r#"
+-- A third state: dropped, for a task whose work nobody needs. SQLite cannot change a check, so
+-- the table is made again, in the way that the SQLite documentation of ALTER TABLE gives.
+CREATE TABLE tasks_new (
+  id INTEGER PRIMARY KEY,
+  parent INTEGER REFERENCES tasks (id),
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'dropped')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  routine INTEGER REFERENCES routines (id)
+);
+INSERT INTO tasks_new (id, parent, title, body, state, created_at, routine)
+  SELECT id, parent, title, body, state, created_at, routine FROM tasks;
+DROP TABLE tasks;
+ALTER TABLE tasks_new RENAME TO tasks;
+"#,
 ];
 
 /// An open store.
@@ -186,6 +203,16 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     if schema_version(conn)? == MIGRATIONS.len() {
         return Ok(());
     }
+    // A step can make a table again, which drops the table that other tables refer to. So the
+    // foreign keys are off during the steps, and checked before the commit. SQLite ignores this
+    // pragma inside a transaction.
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let result = migrate_steps(conn);
+    conn.pragma_update(None, "foreign_keys", true)?;
+    result
+}
+
+fn migrate_steps(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // Read the version again: another process can migrate the store before this one gets the lock.
     let version = schema_version(&tx)?;
@@ -196,6 +223,13 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     for step in &MIGRATIONS[version..] {
         tx.execute_batch(step)?;
     }
+    let broken: i64 = tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+        row.get(0)
+    })?;
+    anyhow::ensure!(
+        broken == 0,
+        "the migration breaks {broken} foreign keys, so the store does not change"
+    );
     tx.pragma_update(None, "user_version", i64::try_from(MIGRATIONS.len())?)?;
     tx.commit()?;
     Ok(())
@@ -242,6 +276,49 @@ mod tests {
         );
         let newer = error(MIGRATIONS.len() + 1);
         assert!(newer.contains("run the newest build of fab"), "{newer}");
+    }
+
+    #[test]
+    fn a_store_at_version_5_keeps_its_records_and_can_drop_a_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let conn = Connection::open(&path).unwrap();
+        for step in &MIGRATIONS[..5] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 5;
+             INSERT INTO routines (title, every) VALUES ('Look', 60);
+             INSERT INTO tasks (title, body, routine) VALUES ('One', 'The body.', 1);
+             INSERT INTO tasks (parent, title, state) VALUES (1, 'Two', 'done');
+             INSERT INTO decisions (task, question) VALUES (1, 'Why?');
+             INSERT INTO sessions (task, agent_session) VALUES (1, 'a-session');
+             INSERT INTO runs (task, reason) VALUES (1, 'start');
+             INSERT INTO waits (task, after) VALUES (2, 1);",
+        )
+        .unwrap();
+        drop(conn);
+        let mut store = Store::open(&path).unwrap();
+        let tasks = crate::task::list(&store, crate::task::States::All).unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].body, "The body.");
+        assert_eq!(tasks[0].routine, Some(1));
+        assert_eq!(tasks[1].parent, Some(1));
+        assert_eq!(tasks[1].state, "done");
+        assert_eq!(tasks[1].after, vec![1]);
+        assert_eq!(crate::decision::for_task(&store, 1).unwrap().len(), 1);
+        assert_eq!(crate::session::runs(&store, 1).unwrap().len(), 1);
+        crate::task::drop(&mut store, "tester", 1, "Not needed.").unwrap();
+        // The foreign keys and the check of the state still hold.
+        let conn = store.conn();
+        assert!(
+            conn.execute("INSERT INTO tasks (parent, title) VALUES (9, 'Orphan')", [])
+                .is_err()
+        );
+        assert!(
+            conn.execute("UPDATE tasks SET state = 'lost' WHERE id = 1", [])
+                .is_err()
+        );
     }
 
     #[test]

@@ -139,6 +139,21 @@ fn the_page_of_a_task_has_its_body_family_decisions_session_pull_request_and_run
 }
 
 #[test]
+fn a_dropped_task_shows_its_state_and_is_not_an_open_task() {
+    let mut f = fixture();
+    let parent = f.task("Parent task", "", None);
+    let child = f.task("Dropped task", "", Some(parent));
+    task::drop(&mut f.store, "tester", child, "Not needed.").unwrap();
+    at(&f.page(&format!("/tasks/{child}")), "State: dropped.");
+    at(&f.page(&format!("/tasks/{parent}")), "(dropped)");
+    let page = f.page("/");
+    assert!(
+        !page[..at(&page, "Newest events")].contains("Dropped task"),
+        "{page}"
+    );
+}
+
+#[test]
 fn a_task_that_does_not_exist_is_not_found() {
     let f = fixture();
     assert_eq!(f.ui.get("/tasks/9").status, 404);

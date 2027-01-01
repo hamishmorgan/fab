@@ -1,5 +1,5 @@
 //! Waits: a task waits for other tasks. The tick takes no step for a task while a task that it
-//! waits for is open. A done task no longer blocks.
+//! waits for is open. A task that is done or dropped no longer blocks.
 
 use crate::{Store, event, task, task::Task};
 use anyhow::{Result, bail, ensure};
