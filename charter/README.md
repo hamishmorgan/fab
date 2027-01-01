@@ -10,6 +10,7 @@ The decisions of this fab: what good looks like. Read [Purpose](purpose.md) firs
 - [Components](components.md)
 - [Cost](cost.md)
 - [Facts that can be found again](derivable-facts.md)
+- [Design](design.md)
 - [Evergreen](evergreen.md)
 - [Honest reports](honest-reports.md)
 - [Independent review](independent-review.md)
