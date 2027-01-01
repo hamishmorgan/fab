@@ -193,6 +193,23 @@ impl Store {
         Ok(value)
     }
 
+    /// Writes a copy of the store to the new file `path`, as one read sees it. The copy has a
+    /// rollback journal, not a write-ahead log, so that it opens read-only on a read-only mount.
+    pub fn copy_to(&self, path: &Path) -> Result<()> {
+        let mut copy =
+            Connection::open(path).with_context(|| format!("cannot make {}", path.display()))?;
+        // One step of all pages is one read, so the copy is consistent while other processes
+        // write.
+        let backup = rusqlite::backup::Backup::new(&self.conn, &mut copy)?;
+        anyhow::ensure!(
+            backup.step(-1)? == rusqlite::backup::StepResult::Done,
+            "the store is busy, so it has no copy"
+        );
+        drop(backup);
+        copy.pragma_update(None, "journal_mode", "DELETE")?;
+        Ok(())
+    }
+
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
@@ -255,6 +272,34 @@ mod tests {
         let tasks = crate::task::list(&store, crate::task::States::All).unwrap();
         assert_eq!(tasks.len(), 1);
         assert!(crate::task::add(&mut store, "tester", "Two", "", None, &[]).is_err());
+    }
+
+    #[test]
+    fn a_copy_of_the_store_reads_on_a_read_only_file_and_keeps_the_state_of_its_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let mut store = Store::open(&path).unwrap();
+        crate::task::add(&mut store, "tester", "One", "", None, &[]).unwrap();
+        let view = dir.path().join("view");
+        std::fs::create_dir(&view).unwrap();
+        let copy = view.join("store.db");
+        store.copy_to(&copy).unwrap();
+        crate::task::add(&mut store, "tester", "Two", "", None, &[]).unwrap();
+        // A reader of a store in WAL mode writes next to the store; a reader of the copy does not.
+        for file in [&copy, &view] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        let read = Store::open_read_only(&copy);
+        std::fs::set_permissions(&view, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let read = read.unwrap();
+        let tasks = crate::task::list(&read, crate::task::States::All).unwrap();
+        assert_eq!(tasks.len(), 1);
+        let mode: String = read
+            .conn()
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
     }
 
     #[test]
