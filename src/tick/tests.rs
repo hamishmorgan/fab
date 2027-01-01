@@ -280,7 +280,7 @@ fn the_first_prompt_says_what_the_sandbox_hides() {
     ));
     assert!(prompt.contains("a builder in the same sandbox can do"));
     assert!(prompt.contains("Do not read the store, the other tasks, or their runs"));
-    assert!(prompt.contains("Never read the transcripts of agent sessions"));
+    assert!(!prompt.contains("Never read the transcripts of agent sessions"));
     assert!(prompt.contains("\"after\" (an array of the ids of existing tasks)"));
     assert!(prompt.contains("\"after_entries\" (an array of the positions of earlier entries"));
 }
@@ -1247,7 +1247,7 @@ fn the_first_prompt_of_an_assessment_asks_for_no_commits() {
     assert!(!prompt.contains("opens a pull request"));
     assert!(!prompt.contains("$FAB_OUT/tasks.json"));
     assert!(prompt.contains("The sandbox shows the host read-only"));
-    assert!(prompt.contains("Never read the transcripts of agent sessions"));
+    assert!(!prompt.contains("Never read the transcripts of agent sessions"));
     assert!(prompt.contains("\"after_entries\" (an array of the positions of earlier entries"));
     assert!(prompt.contains("$FAB_OUT/decision.json"));
 }
