@@ -368,8 +368,11 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
     let child = f.task(text, text, Some(task));
     f.ask(child, text);
     let routine = f.routine(text, text, routine::Trigger::Event(text.into()));
+    let objective = f.objective(text, text);
+    f.assess(objective, false, text, &[text]);
     let pages = [
         "/",
+        &format!("/objectives/{objective}"),
         "/routines",
         &format!("/routines/{routine}"),
         &format!("/tasks/{task}"),
@@ -436,4 +439,5 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
     at(&page, &format!("href=\"/tasks/{id}\""));
 }
 
+mod objectives;
 mod tasks;

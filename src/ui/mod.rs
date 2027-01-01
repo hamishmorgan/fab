@@ -7,6 +7,7 @@
 
 mod events;
 mod html;
+mod objective;
 mod overview;
 mod parts;
 mod restart;
@@ -70,6 +71,9 @@ impl Ui {
         }
         if let Some(id) = id(path, "/tasks/") {
             return Ok(task::page(self, store, id)?.map(ok));
+        }
+        if let Some(id) = id(path, "/objectives/") {
+            return Ok(objective::page(self, store, id)?.map(ok));
         }
         if path == "/routines" {
             return Ok(Some(ok(routine::list(self, store)?)));

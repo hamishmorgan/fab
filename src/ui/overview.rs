@@ -1,9 +1,9 @@
 //! The overview: the open decisions, which block work, the running runs, the open tasks as a tree
-//! of parents and subtasks, with what each waiting task waits for, the tasks that were done most
-//! recently, and the newest events.
+//! of parents and subtasks, with what each waiting task waits for, the objectives that are not
+//! retired, the tasks that were done most recently, and the newest events.
 
 use super::html::Html;
-use super::{Ui, parts};
+use super::{Ui, objective, parts};
 use crate::task::{self, Task};
 use crate::{Store, decision, event, session};
 use anyhow::Result;
@@ -64,6 +64,9 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
         .filter(|t| t.parent.is_none_or(|p| !open.iter().any(|o| o.id == p)))
         .collect();
     tree(&mut html, &open, &roots);
+
+    html.raw("<h2>Objectives</h2>\n");
+    objective::table(&mut html, store)?;
 
     html.raw("<h2>Done tasks</h2>\n<p>");
     html.link("/tasks?state=done", "All done tasks")
