@@ -19,8 +19,37 @@ struct Cli {
     /// has no default, so that no caller is the owner by accident.
     #[arg(long, env = "FAB_ACTOR", global = true)]
     actor: Option<String>,
+    /// Only read the store, and refuse each command that changes it. The sandbox of a builder
+    /// sets it.
+    #[arg(long, env = "FAB_READ_ONLY", global = true, value_parser = clap::builder::BoolishValueParser::new())]
+    read_only: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+/// The error of a change in a read-only fab.
+const READ_ONLY: &str = "the store is read-only: this fab only reads it. A builder adds tasks \
+through $FAB_OUT/tasks.json, and asks the owner through $FAB_OUT/decision.json";
+
+impl Command {
+    /// The command changes the store.
+    fn changes(&self) -> bool {
+        match self {
+            Command::Task(command) => {
+                !matches!(command, TaskCommand::List { .. } | TaskCommand::Show { .. })
+            }
+            Command::Decision(command) => !matches!(command, DecisionCommand::List { .. }),
+            Command::Routine(command) => {
+                !matches!(command, RoutineCommand::List | RoutineCommand::Show { .. })
+            }
+            Command::Objective(command) => !matches!(
+                command,
+                ObjectiveCommand::List | ObjectiveCommand::Show { .. }
+            ),
+            Command::Events { .. } | Command::Ui { .. } => false,
+            Command::Tick { .. } => true,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -258,7 +287,12 @@ fn run(cli: Cli) -> Result<()> {
             },
         );
     }
-    let mut store = Store::open(&path)?;
+    anyhow::ensure!(!(cli.read_only && cli.command.changes()), READ_ONLY);
+    let mut store = if cli.read_only {
+        Store::open_read_only(&path)?
+    } else {
+        Store::open(&path)?
+    };
     let actor = || {
         cli.actor
             .as_deref()
