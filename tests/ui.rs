@@ -3,11 +3,18 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// `fab` with a fab home, the actor `tester`, and a token.
-fn fab(home: &std::path::Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_fab"));
+fn fab(home: &Path) -> Command {
+    fab_at(Path::new(env!("CARGO_BIN_EXE_fab")), home)
+}
+
+/// [`fab`] with the binary at `exe`.
+fn fab_at(exe: &Path, home: &Path) -> Command {
+    let mut command = Command::new(exe);
     command
         .env("FAB_HOME", home)
         .env("FAB_ACTOR", "tester")
@@ -28,6 +35,31 @@ impl Drop for Server {
     }
 }
 
+/// Starts `fab ui` on a free port of 127.0.0.1, and gives the server and its address.
+fn start(mut command: Command) -> (Server, String) {
+    let mut child = command
+        .args(["ui", "--addr", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let server = Server(child);
+    // The command prints one JSON object, and then serves.
+    let mut printed = String::new();
+    let mut stdout = BufReader::new(stdout);
+    while !printed.ends_with("}\n") {
+        assert!(stdout.read_line(&mut printed).unwrap() > 0, "{printed}");
+    }
+    let started: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    let url = started["url"].as_str().unwrap();
+    let addr = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.strip_suffix('/'))
+        .unwrap_or_else(|| panic!("{url}"));
+    assert!(addr.starts_with("127.0.0.1:"), "{addr}");
+    (server, addr.to_string())
+}
+
 /// Sends a request to the server at `addr`, and gives the whole response.
 fn request(addr: &str, request: &str) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
@@ -45,27 +77,8 @@ fn the_ui_serves_the_pages_of_the_store_on_the_loopback_address() {
         .output()
         .unwrap();
     assert!(added.status.success());
-    let mut child = fab(home.path())
-        .args(["ui", "--addr", "127.0.0.1:0"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let _server = Server(child);
-    // The command prints one JSON object, and then serves.
-    let mut printed = String::new();
-    let mut stdout = BufReader::new(stdout);
-    while !printed.ends_with("}\n") {
-        assert!(stdout.read_line(&mut printed).unwrap() > 0, "{printed}");
-    }
-    let started: serde_json::Value = serde_json::from_str(&printed).unwrap();
-    let url = started["url"].as_str().unwrap();
-    let addr = url
-        .strip_prefix("http://")
-        .and_then(|rest| rest.strip_suffix('/'))
-        .unwrap_or_else(|| panic!("{url}"));
-    assert!(addr.starts_with("127.0.0.1:"), "{addr}");
-
+    let (_server, addr) = start(fab(home.path()));
+    let addr = addr.as_str();
     let page = request(
         addr,
         "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
@@ -114,4 +127,62 @@ fn the_ui_does_not_make_a_store() {
         .unwrap();
     assert!(!out.status.success());
     assert!(!home.path().join("store.db").exists());
+}
+
+#[test]
+fn the_ui_runs_the_new_binary_when_its_file_changes() {
+    let home = tempfile::tempdir().unwrap();
+    fab(home.path()).args(["task", "list"]).output().unwrap();
+    // A directory in the target directory, where a test can run a program, unlike /tmp on some hosts.
+    let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let exe = bin.path().join("fab");
+    std::fs::copy(env!("CARGO_BIN_EXE_fab"), &exe).unwrap();
+    let (_server, _) = start(fab_at(&exe, home.path()));
+
+    // A build replaces the file, as cargo does: the new file is complete when it gets the name.
+    let args = bin.path().join("args");
+    let new = bin.path().join("new");
+    std::fs::write(
+        &new,
+        format!(
+            "#!/bin/sh\necho \"$@\" > {0}.part\nmv {0}.part {0}\n",
+            args.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::rename(&new, &exe).unwrap();
+
+    let start = Instant::now();
+    while !args.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the UI did not run the new binary"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The new binary gets the same arguments.
+    assert_eq!(
+        std::fs::read_to_string(&args).unwrap(),
+        "ui --addr 127.0.0.1:0\n"
+    );
+}
+
+#[test]
+fn the_ui_serves_the_fix_when_the_store_has_another_version() {
+    let home = tempfile::tempdir().unwrap();
+    fab(home.path()).args(["task", "list"]).output().unwrap();
+    let store = rusqlite::Connection::open(home.path().join("store.db")).unwrap();
+    store.pragma_update(None, "user_version", 99).unwrap();
+    drop(store);
+    // The UI starts, as a new build must when it starts before the tick brings the store to its
+    // version.
+    let (_server, addr) = start(fab(home.path()));
+    let page = request(
+        &addr,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(page.starts_with("HTTP/1.1 500"), "{page}");
+    assert!(page.contains("schema version 99"), "{page}");
+    assert!(page.contains("newest build"), "{page}");
 }

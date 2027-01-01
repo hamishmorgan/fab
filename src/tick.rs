@@ -10,7 +10,7 @@
 
 use crate::gate::{self, Step};
 use crate::session::{self, Field, Run};
-use crate::{Store, decision, event, routine, task};
+use crate::{Store, decision, event, objective, routine, task};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -61,6 +61,10 @@ pub struct Output {
     /// A question for the owner.
     #[serde(default)]
     pub decision: Option<decision::Question>,
+    /// An assessment of the objective that the task assesses. The tick ignores the assessment of
+    /// a task that assesses no objective.
+    #[serde(default)]
+    pub assessment: Option<objective::Assessment>,
     /// The cost of the run, as the agent gives it: `cost_usd`, `turns`, and `duration_ms`.
     #[serde(default)]
     pub usage: serde_json::Value,
@@ -89,7 +93,7 @@ pub struct NewTask {
 pub enum RunState {
     Running,
     /// The run ended, with the exit status of the agent, or none if the host lost the run.
-    Ended(Option<i64>, Output),
+    Ended(Option<i64>, Box<Output>),
 }
 
 /// Runs builders in sandboxes.
@@ -128,7 +132,7 @@ pub fn tick(
     for run in session::open_runs(store)? {
         let result = match runner.state(&run) {
             Ok(RunState::Ended(exit, output)) => {
-                finish(store, forge, &run, exit, output, settings.now)
+                finish(store, forge, &run, exit, *output, settings.now)
             }
             Ok(RunState::Running) => Ok(()),
             Err(err) => Err(err),
@@ -581,7 +585,12 @@ fn finish(
     }
     // Before any change, so that a run whose tasks the tick cannot add stays open, and the tick
     // records the error.
-    check_waits(store, &output.tasks)?;
+    check_waits(store, "tasks.json", &output.tasks)?;
+    // The store, not the builder, says which objective a task assesses.
+    let objective = objective::of_task(store, id)?;
+    if let (Some(assessment), Some(_)) = (&output.assessment, objective) {
+        check_waits(store, "assessment.json", &assessment.tasks)?;
+    }
     let pushed = forge.push(run, &branch(id))?;
     let has_pr = match (&pushed, session.pr) {
         (Some(head), None) => {
@@ -633,6 +642,13 @@ fn finish(
         ids.push(task.id);
         open.push((new.title.clone(), task.id));
     }
+    let assessment = match (&output.assessment, objective) {
+        (Some(assessment), Some(objective)) => {
+            objective::assess(store, &actor, objective, id, assessment)?;
+            Some((objective, assessment))
+        }
+        _ => None,
+    };
     if let Some(d) = &output.decision {
         decision::ask(store, &actor, id, d)?;
     } else if at_limit(&output.report) {
@@ -644,6 +660,17 @@ fn finish(
             "run.limited",
             json!({"run": run.id, "reason": run.reason, "until": until}),
         )?;
+    } else if let Some((objective, assessment)) = assessment {
+        if !assessment.met && assessment.tasks.is_empty() {
+            let question = format!(
+                "Objective {objective} is unmet, and its assessment gives no tasks that meet it. The reasons:\n\n{}\n\nHow does the fab meet it?",
+                assessment.reasons
+            );
+            decision::ask(store, ACTOR, id, &stuck(id, question))?;
+        } else if !has_pr {
+            // The assessment is the work of the task. Its tasks are open tasks of their own.
+            task::done(store, ACTOR, id)?;
+        }
     } else if !has_pr && added.is_empty() {
         let question = format!(
             "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nHow does the builder continue?",
@@ -668,7 +695,7 @@ fn finish(
 
 /// Refuses tasks of a builder that wait for a task that does not exist, or for an entry that is
 /// not earlier.
-fn check_waits(store: &Store, tasks: &[NewTask]) -> Result<()> {
+fn check_waits(store: &Store, file: &str, tasks: &[NewTask]) -> Result<()> {
     for (i, new) in tasks.iter().enumerate() {
         for &a in &new.after {
             task::show(store, a)?;
@@ -676,7 +703,7 @@ fn check_waits(store: &Store, tasks: &[NewTask]) -> Result<()> {
         for &p in &new.after_entries {
             anyhow::ensure!(
                 (1..=i).contains(&p),
-                "entry {} of tasks.json waits for entry {p}, which is not an earlier entry",
+                "entry {} of {file} waits for entry {p}, which is not an earlier entry",
                 i + 1
             );
         }

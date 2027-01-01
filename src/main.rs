@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use fab::github::GitHub;
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
-use fab::{Store, decision, event, routine, task, tick, wait};
+use fab::{Store, decision, event, objective, routine, task, tick, wait};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -35,6 +35,9 @@ enum Command {
     /// event.
     #[command(subcommand)]
     Routine(RoutineCommand),
+    /// Add, list, show, and retire objectives: states that the fab keeps, which routines assess.
+    #[command(subcommand)]
+    Objective(ObjectiveCommand),
     /// List events, oldest first.
     Events {
         /// Only events about this record, for example task/1.
@@ -154,6 +157,31 @@ enum RoutineCommand {
 }
 
 #[derive(Subcommand)]
+enum ObjectiveCommand {
+    /// Add an objective, and a routine for each trigger, whose tasks assess it. Give at least one
+    /// trigger: --every, --event, or both.
+    Add {
+        #[arg(long)]
+        title: String,
+        /// The state that the fab keeps, in prose: a state, not a metric or an action.
+        #[arg(long)]
+        statement: String,
+        /// Assess every this interval, such as 1d.
+        #[arg(long, value_parser = routine::parse_every, required_unless_present = "event")]
+        every: Option<u64>,
+        /// Assess once for each new event of this kind, for example pr.merged.
+        #[arg(long)]
+        event: Option<String>,
+    },
+    /// List the objectives, oldest first.
+    List,
+    /// Show an objective, its routines, its assessments, and the tasks that they added.
+    Show { id: i64 },
+    /// Retire an objective: stop its routines, and drop their open tasks.
+    Retire { id: i64 },
+}
+
+#[derive(Subcommand)]
 enum DecisionCommand {
     /// Ask a question for a task.
     Ask {
@@ -187,8 +215,14 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let path = cli.store.map_or_else(default_store, Ok)?;
     if let Command::Ui { addr, repo } = cli.command {
-        // The UI only reads, so it opens the store read-only, and does not make it.
-        Store::open_read_only(&path)?;
+        // The UI only reads, so it does not make the store. It starts when the store has another
+        // version, and each page names the fix, because a new build can start before the tick
+        // brings the store to its version.
+        anyhow::ensure!(
+            path.is_file(),
+            "the store {} does not exist: `fab tick` makes it",
+            path.display()
+        );
         let home = layout::default_home().context("set FAB_HOME or HOME")?;
         let ui = fab::ui::Ui {
             store: path,
@@ -196,9 +230,18 @@ fn run(cli: Cli) -> Result<()> {
             token: token()?,
             repo,
         };
-        return fab::ui::serve(&ui, addr, |addr| {
-            print(&serde_json::json!({"url": format!("http://{addr}/")}))
-        });
+        let mut binary = fab::ui::Binary::current()?;
+        return fab::ui::serve(
+            &ui,
+            addr,
+            |addr| print(&serde_json::json!({"url": format!("http://{addr}/")})),
+            // A new file that does not run does not stop the UI: the old code serves on.
+            || {
+                if let Err(err) = binary.run_if_changed() {
+                    eprintln!("fab: {err:#}");
+                }
+            },
+        );
     }
     let mut store = Store::open(&path)?;
     let actor = || {
@@ -275,6 +318,30 @@ fn run(cli: Cli) -> Result<()> {
             RoutineCommand::Show { id } => print(&routine::show(&store, id)?),
             RoutineCommand::Stop { id } => print(&routine::stop(&mut store, actor()?, id)?),
             RoutineCommand::Start { id } => print(&routine::start(&mut store, actor()?, id)?),
+        },
+        Command::Objective(command) => match command {
+            ObjectiveCommand::Add {
+                title,
+                statement,
+                every,
+                event,
+            } => {
+                let triggers: Vec<routine::Trigger> = every
+                    .map(routine::Trigger::Every)
+                    .into_iter()
+                    .chain(event.map(routine::Trigger::Event))
+                    .collect();
+                print(&objective::add(
+                    &mut store,
+                    actor()?,
+                    &title,
+                    &statement,
+                    &triggers,
+                )?)
+            }
+            ObjectiveCommand::List => print(&objective::list(&store)?),
+            ObjectiveCommand::Show { id } => print(&objective::show(&store, id)?),
+            ObjectiveCommand::Retire { id } => print(&objective::retire(&mut store, actor()?, id)?),
         },
         Command::Events { subject, after } => print(&event::list(
             &store,
