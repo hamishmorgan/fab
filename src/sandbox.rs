@@ -296,13 +296,16 @@ pub fn which(program: &str) -> Result<PathBuf> {
         .with_context(|| format!("cannot find the real path of {program}"))
 }
 
+/// The text that replaces the token of the agent.
+pub const REDACTED: &str = "[the token of the agent]";
+
 /// Removes the token of the agent from `text`. A token has only characters that JSON and HTML do
 /// not escape.
 pub fn redact(text: &str, token: &str) -> String {
     if token.is_empty() {
         text.to_string()
     } else {
-        text.replace(token, "[the token of the agent]")
+        text.replace(token, REDACTED)
     }
 }
 
