@@ -367,6 +367,8 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
             ),
         };
     }
+    // The run makes the bundle only when it has new commits.
+    output.commits = out.join("change.bundle").exists();
     if let Ok(text) = read(out.join("tasks.json")) {
         match serde_json::from_str(&text) {
             Ok(tasks) => output.tasks = tasks,
@@ -431,6 +433,16 @@ mod tests {
             output.usage,
             serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9})
         );
+    }
+
+    #[test]
+    fn the_output_of_a_run_with_a_bundle_has_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        assert!(!output(dir.path(), &out, "TOKEN-VALUE", Some(0)).commits);
+        std::fs::write(out.join("change.bundle"), "").unwrap();
+        assert!(output(dir.path(), &out, "TOKEN-VALUE", Some(0)).commits);
     }
 
     #[test]
