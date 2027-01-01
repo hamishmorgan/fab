@@ -67,12 +67,11 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
                 .text(&s.agent_session)
                 .raw("</td></tr><tr><th>Pull request</th><td>");
             match s.pr {
-                Some(pr) => html.link(
-                    &format!("https://github.com/{}/pull/{pr}", ui.repo),
-                    &format!("#{pr}"),
-                ),
-                None => html.raw("None"),
-            };
+                Some(pr) => parts::pr_link(&mut html, &ui.repo, pr),
+                None => {
+                    html.raw("None");
+                }
+            }
             html.raw("</td></tr><tr><th>Commit with feedback</th><td>")
                 .text(s.fed_head.as_deref().unwrap_or("None"))
                 .raw("</td></tr><tr><th>Commit asked about</th><td>")

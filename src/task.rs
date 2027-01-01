@@ -112,16 +112,70 @@ pub(crate) fn done_in(tx: &Transaction, actor: &str, id: i64) -> Result<()> {
 
 /// The tasks in `states`, oldest first.
 pub fn list(store: &Store, states: States) -> Result<Vec<Task>> {
-    let state = match states {
-        States::Open => Some("open"),
-        States::Done => Some("done"),
-        States::All => None,
-    };
     let mut stmt = store.conn().prepare(&format!(
         "SELECT {COLUMNS} FROM tasks WHERE ?1 IS NULL OR state = ?1 ORDER BY id"
     ))?;
-    let rows = stmt.query_map([state], from_row)?;
+    let rows = stmt.query_map([state(states)], from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// A task in a list of tasks: the task, when it was done, and its pull request.
+#[derive(Debug)]
+pub struct Summary {
+    pub task: Task,
+    /// The time of the `task.done` event.
+    pub done_at: Option<String>,
+    /// The newest pull request of the task: of its session, or of its newest `pr.` event.
+    pub pr: Option<i64>,
+    /// The state of the pull request, from the newest event about it: `open`, `merged`, or
+    /// `closed`. None if no event tells it.
+    pub pr_state: Option<&'static str>,
+}
+
+/// At most `limit` tasks in `states` with an id smaller than `before`, newest first.
+pub fn summaries(
+    store: &Store,
+    states: States,
+    before: Option<i64>,
+    limit: u32,
+) -> Result<Vec<Summary>> {
+    // The tick records `pr.` events about a pull request, and `session.pr_forgotten` when the
+    // pull request closed without a merge.
+    let mut stmt = store.conn().prepare(&format!(
+        "SELECT {COLUMNS},
+           (SELECT at FROM events WHERE subject = 'task/' || tasks.id AND kind = 'task.done'
+            ORDER BY id DESC LIMIT 1) AS done_at,
+           coalesce((SELECT pr FROM sessions WHERE task = tasks.id),
+             (SELECT json_extract(data, '$.pr') FROM events
+              WHERE subject = 'task/' || tasks.id AND kind LIKE 'pr.%' ORDER BY id DESC LIMIT 1)) AS pr,
+           (SELECT kind FROM events WHERE subject = 'task/' || tasks.id
+            AND (kind LIKE 'pr.%' OR kind = 'session.pr_forgotten') ORDER BY id DESC LIMIT 1) AS pr_kind
+         FROM tasks WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR id < ?2)
+         ORDER BY id DESC LIMIT ?3"
+    ))?;
+    let rows = stmt.query_map(params![state(states), before, limit], |row| {
+        let kind: Option<String> = row.get("pr_kind")?;
+        Ok(Summary {
+            task: from_row(row)?,
+            done_at: row.get("done_at")?,
+            pr: row.get("pr")?,
+            pr_state: kind.map(|kind| match kind.as_str() {
+                "pr.merged" | "pr.ended" => "merged",
+                "session.pr_forgotten" => "closed",
+                _ => "open",
+            }),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The state of the tasks in `states`, or none for all states.
+fn state(states: States) -> Option<&'static str> {
+    match states {
+        States::Open => Some("open"),
+        States::Done => Some("done"),
+        States::All => None,
+    }
 }
 
 /// Shows a task.
