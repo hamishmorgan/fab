@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use fab::github::GitHub;
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
-use fab::{Store, decision, event, routine, task, tick, wait};
+use fab::{Store, decision, event, objective, routine, task, tick, wait};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -35,6 +35,9 @@ enum Command {
     /// event.
     #[command(subcommand)]
     Routine(RoutineCommand),
+    /// Add, list, show, and retire objectives: states that the fab keeps, which routines assess.
+    #[command(subcommand)]
+    Objective(ObjectiveCommand),
     /// List events, oldest first.
     Events {
         /// Only events about this record, for example task/1.
@@ -151,6 +154,31 @@ enum RoutineCommand {
     Stop { id: i64 },
     /// Start a stopped routine again. An event trigger skips the events from while it was stopped.
     Start { id: i64 },
+}
+
+#[derive(Subcommand)]
+enum ObjectiveCommand {
+    /// Add an objective, and a routine for each trigger, whose tasks assess it. Give at least one
+    /// trigger: --every, --event, or both.
+    Add {
+        #[arg(long)]
+        title: String,
+        /// The state that the fab keeps, in prose: a state, not a metric or an action.
+        #[arg(long)]
+        statement: String,
+        /// Assess every this interval, such as 1d.
+        #[arg(long, value_parser = routine::parse_every, required_unless_present = "event")]
+        every: Option<u64>,
+        /// Assess once for each new event of this kind, for example pr.merged.
+        #[arg(long)]
+        event: Option<String>,
+    },
+    /// List the objectives, oldest first.
+    List,
+    /// Show an objective, its routines, its assessments, and the tasks that they added.
+    Show { id: i64 },
+    /// Retire an objective: stop its routines, and drop their open tasks.
+    Retire { id: i64 },
 }
 
 #[derive(Subcommand)]
@@ -275,6 +303,30 @@ fn run(cli: Cli) -> Result<()> {
             RoutineCommand::Show { id } => print(&routine::show(&store, id)?),
             RoutineCommand::Stop { id } => print(&routine::stop(&mut store, actor()?, id)?),
             RoutineCommand::Start { id } => print(&routine::start(&mut store, actor()?, id)?),
+        },
+        Command::Objective(command) => match command {
+            ObjectiveCommand::Add {
+                title,
+                statement,
+                every,
+                event,
+            } => {
+                let triggers: Vec<routine::Trigger> = every
+                    .map(routine::Trigger::Every)
+                    .into_iter()
+                    .chain(event.map(routine::Trigger::Event))
+                    .collect();
+                print(&objective::add(
+                    &mut store,
+                    actor()?,
+                    &title,
+                    &statement,
+                    &triggers,
+                )?)
+            }
+            ObjectiveCommand::List => print(&objective::list(&store)?),
+            ObjectiveCommand::Show { id } => print(&objective::show(&store, id)?),
+            ObjectiveCommand::Retire { id } => print(&objective::retire(&mut store, actor()?, id)?),
         },
         Command::Events { subject, after } => print(&event::list(
             &store,
