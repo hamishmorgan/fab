@@ -430,6 +430,10 @@ fn run(cli: Cli) -> Result<()> {
             let runner = Sandbox {
                 layout,
                 agent: fab::sandbox::which("claude")?,
+                fab: std::env::current_exe()
+                    .and_then(|exe| exe.canonicalize())
+                    .context("cannot find the real path of the command fab")?,
+                store: path.clone(),
                 token: token()?,
                 model,
                 timeout,
