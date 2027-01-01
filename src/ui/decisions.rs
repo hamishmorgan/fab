@@ -42,8 +42,7 @@ pub fn list(ui: &Ui, store: &Store, state: Option<String>) -> Result<String> {
         },
     )?;
     html.raw("<table><tr><th>Decision</th><th>Task</th><th>Asked</th><th>Answer</th><th>Answered by</th><th>Answered</th></tr>\n");
-    let decisions = decision::list(store, true)?;
-    for d in decisions
+    for d in decision::list(store, true)?
         .iter()
         .rev()
         .filter(|d| answered.is_none_or(|a| a == d.answer.is_some()))
@@ -104,7 +103,8 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
     html.raw("<p>For ");
     parts::task_link(&mut html, d.task, &title);
     html.raw(". ");
-    if let Some(asked) = event("decision.asked") {
+    let asked = event("decision.asked");
+    if let Some(asked) = asked {
         html.text(&format!("Asked by {}. ", asked.actor));
     }
     if let Some(answered) = event("decision.answered") {
@@ -115,7 +115,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
         "Events",
     )
     .raw("</p>\n");
-    if let Some(asked) = event("decision.asked") {
+    if let Some(asked) = asked {
         match run_before(store, d.task, asked.id)? {
             Some(run) => {
                 html.raw("<p>Run: ")

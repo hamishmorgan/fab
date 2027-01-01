@@ -48,8 +48,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
     let waiters: Vec<_> = tasks.iter().filter(|w| w.after.contains(&id)).collect();
     list(&mut html, "Waited for by", &waiters);
 
-    html.raw("<h2>Decisions</h2>\n<p>");
-    html.link("/decisions", "All decisions").raw("</p>\n");
+    html.raw("<h2>Decisions</h2>\n");
     let decisions = decision::for_task(store, id)?;
     if decisions.is_empty() {
         html.raw("<p>None.</p>\n");

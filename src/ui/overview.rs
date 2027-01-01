@@ -24,8 +24,7 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
             .map_or("", |t| t.title.as_str())
     };
 
-    html.raw("<h2>Open decisions</h2>\n<p>");
-    html.link("/decisions", "All decisions").raw("</p>\n");
+    html.raw("<h2>Open decisions</h2>\n");
     let decisions = decision::list(store, false)?;
     if decisions.is_empty() {
         html.raw("<p>None.</p>\n");
