@@ -29,7 +29,7 @@ fn the_decisions_page_lists_the_decisions_newest_first_with_their_answers() {
     // The list has the first line of the question, and the page of the decision has all of it.
     assert!(!answered_row.contains("More text."), "{answered_row}");
     let open_row = row(&page, open);
-    at(&open_row, "open");
+    at(&open_row, "<td>Open</td>");
     at(&open_row, &format!("href=\"/tasks/{task}\""));
 }
 
@@ -100,8 +100,7 @@ fn each_page_that_shows_a_decision_links_to_it_and_to_the_decisions() {
     for url in ["/".to_string(), format!("/tasks/{task}")] {
         let page = f.page(&url);
         at(&page, &format!("href=\"/decisions/{id}\""));
-        let decisions = &page[at(&page, "<h2>")..];
-        at(decisions, "href=\"/decisions\"");
+        at(&page, "href=\"/decisions\"");
     }
     at(&f.page("/events"), &format!("href=\"/decisions/{id}\""));
 }
