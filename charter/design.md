@@ -2,13 +2,13 @@
 
 ## Value
 
-The other decisions of the charter say how the fab works; this decision says what the fab is. [README.md](../README.md) says how the code works. Where the code differs from this design, the code is wrong or this design is out of date, and the owner decides which.
+The other decisions of the charter say how the fab works; this decision says what the fab is. [README.md](../README.md) says how the code works. Where the code differs from this design, the code is wrong, and an assessment adds tasks to close the difference. An agent that finds this design wrong proposes a change to it, as [change proposals](change-proposals.md) says.
 
 ### Work model
 
 Each concept is a record in the store, the SQLite file of the fab, or a file in a repository. Code makes each change of state.
 
-- A **project** is one repository, with its own charter and trust record, and its tasks, objectives, and routines in the store. The fab is a project, and it can have more projects. The charter of the fab governs how the fab works on each project. The charter of another project governs only the code of that project, and does not override the charter of the fab.
+- A **project** is a record in the store for one repository, which has its own charter and trust record. The fab is a project, and it can have more projects. The charter of the fab governs how the fab works on each project. The charter of another project governs only the code of that project, and does not override the charter of the fab.
 - A **task** is one job for one agent in one role. A task has a goal, a project, a state, and an actor, who added it. It can have a parent, and it can wait for other tasks. The task of a builder is one change, which merges as one pull request.
 - A **decision in the store** is a question for the owner, as [questions for the owner](owner-questions.md) says. Only the owner answers it.
 - An **objective** is a state that a project keeps, in prose. An assessment judges it against the repository and the history of the fab, and adds tasks toward it when it does not hold. The fab assesses each objective at two times: on a schedule, so that it finds a regression, and when the last open task that its assessments added is done.
@@ -18,8 +18,8 @@ Each concept is a record in the store, the SQLite file of the fab, or a file in 
 ### Components
 
 - **The store** has one library as its only writer. The library checks each change, and records its event in the same transaction.
-- **The command `fab`** controls each part of the store, for the owner and the [overseers](overseers.md). Each command that changes the store records an event with its actor.
-- **The tick** fires the routines, starts and resumes agents, and takes the next step for each task. It runs at most 2 to 4 agents at a time: each running agent takes one slot. It stops starting runs on a subscription while the usage limit of that subscription is reached. A loop runs the tick on the host, as a service that starts when the host starts.
+- **The command `fab`** controls each part of the store for the owner. The [overseers](overseers.md) use it for each action except an answer to a decision in the store. Each command that changes the store records an event with its actor.
+- **The tick** fires the routines, starts and resumes agents, and takes the next step for each task. It runs one agent in each slot at most, and the number of slots is a setting from 2 to 4. It stops starting runs on a subscription while the usage limit of that subscription is reached. A loop runs the tick on the host, as a service that starts when the host starts.
 - **The sandbox** runs one agent in its own checkout, with no credentials for the forge.
 - **The review** runs in CI after the checks, with one reviewer for each lens, a file in `review/lenses/` that names one aspect to check. A reviewer has only tools that read files. The review sets a required status.
 - **The gate** merges one change at a time, after the checks pass and the review of its newest commit has no blocking findings, or the owner accepts it. It sends each change to a protected path to the owner.
