@@ -1230,6 +1230,24 @@ fn the_tick_records_an_assessment_and_finishes_its_task() {
 }
 
 #[test]
+fn the_first_prompt_of_an_assessment_asks_for_no_commits() {
+    let mut fab = Fab::new();
+    assessing(&mut fab);
+    let prompt = fab.last_prompt();
+    assert!(prompt.contains("Assess objective 1"));
+    assert!(prompt.contains("Commit nothing"));
+    assert!(prompt.contains("$FAB_OUT/assessment.json"));
+    assert!(!prompt.contains("Commit your work"));
+    assert!(!prompt.contains("checks/all.sh"));
+    assert!(!prompt.contains("opens a pull request"));
+    assert!(!prompt.contains("$FAB_OUT/tasks.json"));
+    assert!(prompt.contains("The sandbox shows the host read-only"));
+    assert!(prompt.contains("Never read the transcripts of agent sessions"));
+    assert!(prompt.contains("\"after_entries\" (an array of the positions of earlier entries"));
+    assert!(prompt.contains("$FAB_OUT/decision.json"));
+}
+
+#[test]
 fn the_tasks_of_an_unmet_assessment_are_added_as_subtasks() {
     let mut fab = Fab::new();
     let (id, task) = assessing(&mut fab);
@@ -1259,6 +1277,29 @@ fn an_unmet_assessment_with_no_tasks_goes_to_the_owner() {
     assert_eq!(decisions[0].task, task);
     assert!(decisions[0].question.contains("The reasons."));
     assert_eq!(task::show(&fab.store, task).unwrap().task.state, "open");
+}
+
+#[test]
+fn an_assessment_resumes_with_prompts_that_ask_for_no_commits() {
+    let mut fab = Fab::new();
+    let (_, task) = assessing(&mut fab);
+    fab.end(task, None, assessed(false, &[]));
+    fab.tick();
+    fab.answer_last("Look again.");
+    fab.tick();
+    let answer = fab.last_prompt();
+    assert!(answer.contains("Look again."));
+    fab.end(task, None, limited(None));
+    fab.tick();
+    fab.now += WAIT;
+    fab.tick();
+    let limit = fab.last_prompt();
+    assert!(limit.contains("usage limit"));
+    for prompt in [answer, limit] {
+        assert!(prompt.contains("Commit nothing"));
+        assert!(prompt.contains("$FAB_OUT/assessment.json"));
+        assert!(!prompt.contains("checks/all.sh"));
+    }
 }
 
 #[test]
