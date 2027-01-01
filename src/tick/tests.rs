@@ -1112,6 +1112,24 @@ fn the_tick_records_an_assessment_and_finishes_its_task() {
 }
 
 #[test]
+fn the_first_prompt_of_an_assessment_asks_for_no_commits() {
+    let mut fab = Fab::new();
+    assessing(&mut fab);
+    let prompt = fab.last_prompt();
+    assert!(prompt.contains("Assess objective 1"));
+    assert!(prompt.contains("Commit nothing"));
+    assert!(prompt.contains("$FAB_OUT/assessment.json"));
+    assert!(!prompt.contains("Commit your work"));
+    assert!(!prompt.contains("checks/all.sh"));
+    assert!(!prompt.contains("opens a pull request"));
+    assert!(!prompt.contains("$FAB_OUT/tasks.json"));
+    assert!(prompt.contains("The sandbox shows the host read-only"));
+    assert!(prompt.contains("Never read the transcripts of agent sessions"));
+    assert!(prompt.contains("\"after_entries\" (an array of the positions of earlier entries"));
+    assert!(prompt.contains("$FAB_OUT/decision.json"));
+}
+
+#[test]
 fn the_tasks_of_an_unmet_assessment_are_added_as_subtasks() {
     let mut fab = Fab::new();
     let (id, task) = assessing(&mut fab);

@@ -458,12 +458,23 @@ fn reason(step: &Step) -> &'static str {
     }
 }
 
-fn first_prompt(task: &task::Task) -> String {
-    format!(
-        "You are the builder of a task of the fab: a software factory that improves its own code. This \
-checkout is the repository of the fab, on the branch of your task. Read AGENTS.md first, and obey it.
+/// The first prompt of a builder. The builder of a task that assesses an objective makes no
+/// commits, so its prompt says nothing of commits, checks, or pull requests.
+fn first_prompt(task: &task::Task, assesses: bool) -> String {
+    let work = if assesses {
+        "Your task assesses an objective: you judge the repository, and you do not change it. Read \
+the repository, and run what you need. Commit nothing, and leave the checkout as you found it. Write \
+your assessment to the file $FAB_OUT/assessment.json, as the task below says, and then stop. Code \
+records the assessment, and no pull request follows.
 
-You have no GitHub credentials. Do not push. Commit your work on the current branch, in small commits \
+To make a task of your assessment wait, so that no builder starts it until the tasks that it waits \
+for are done, give its object \"after\" (an array of the ids of existing tasks), \"after_entries\" \
+(an array of the positions of earlier entries in the same list; the first entry is 1), or both. If \
+the task needs a decision by the owner, write an object with \"question\", \"options\" (an array of \
+strings), and \"recommendation\" to $FAB_OUT/decision.json, and stop. This session resumes with the \
+answer."
+    } else {
+        "You have no GitHub credentials. Do not push. Commit your work on the current branch, in small commits \
 that each have one subject. Run checks/all.sh before you stop, and fix what it finds. Leave nothing \
 uncommitted. After you stop, code pushes your commits and opens a pull request. Later, this session \
 resumes with the results of the checks and of an independent review, which you then fix.
@@ -474,7 +485,13 @@ it waits for are done, give its object \"after\" (an array of the ids of existin
 \"after_entries\" (an array of the positions of earlier entries in the same file; the first entry is \
 1), or both. If the task needs a decision by the owner, write an object with \
 \"question\", \"options\" (an array of strings), and \"recommendation\" to $FAB_OUT/decision.json, and \
-stop. This session resumes with the answer.
+stop. This session resumes with the answer."
+    };
+    format!(
+        "You are the builder of a task of the fab: a software factory that improves its own code. This \
+checkout is the repository of the fab, on the branch of your task. Read AGENTS.md first, and obey it.
+
+{work}
 
 The sandbox shows the host read-only. Of the host, only this checkout, your home directory, and \
 $FAB_OUT are writable. The sandbox hides /home, /root, /tmp, /run/user, and the home of the user, \
@@ -507,7 +524,8 @@ fn begin(
     let prompt = if resume {
         prompt.to_string()
     } else {
-        format!("{}\n{prompt}", first_prompt(task))
+        let assesses = objective::of_task(store, task.id)?.is_some();
+        format!("{}\n{prompt}", first_prompt(task, assesses))
     };
     let run = session::start_run(store, ACTOR, session.task, why)?;
     if let Err(err) = runner.start(&run, &session.agent_session, resume, &prompt) {
