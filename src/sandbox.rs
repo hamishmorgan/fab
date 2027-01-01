@@ -369,31 +369,35 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
     }
     // The run makes the bundle only when it has new commits.
     output.commits = out.join("change.bundle").exists();
-    if let Ok(text) = read(out.join("tasks.json")) {
-        match serde_json::from_str(&text) {
-            Ok(tasks) => output.tasks = tasks,
-            Err(e) => output
-                .report
-                .push_str(&format!("\n\nThe file tasks.json is not valid: {e}")),
-        }
+    if let Some(tasks) = file(out, "tasks.json", token, &mut output.report) {
+        output.tasks = tasks;
     }
-    if let Ok(text) = read(out.join("decision.json")) {
-        match serde_json::from_str(&text) {
-            Ok(decision) => output.decision = Some(decision),
-            Err(e) => output
-                .report
-                .push_str(&format!("\n\nThe file decision.json is not valid: {e}")),
-        }
-    }
-    if let Ok(text) = read(out.join("assessment.json")) {
-        match serde_json::from_str(&text) {
-            Ok(assessment) => output.assessment = Some(assessment),
-            Err(e) => output
-                .report
-                .push_str(&format!("\n\nThe file assessment.json is not valid: {e}")),
-        }
-    }
+    output.decision = file(out, "decision.json", token, &mut output.report);
+    output.assessment = file(out, "assessment.json", token, &mut output.report);
     output
+}
+
+/// The JSON in the file `name` in the output directory `out`, if the file exists. The builder
+/// writes that directory, so a file that is not a regular file, such as a FIFO that blocks a read
+/// or a link to a file of the host, is not valid. A file that is not valid gives a note in
+/// `report`.
+fn file<T: serde::de::DeserializeOwned>(
+    out: &Path,
+    name: &str,
+    token: &str,
+    report: &mut String,
+) -> Option<T> {
+    let path = out.join(name);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    let value = if meta.is_file() {
+        let text = std::fs::read_to_string(&path).ok()?;
+        serde_json::from_str(&redact(&text, token)).map_err(|e| e.to_string())
+    } else {
+        Err("it is not a regular file".to_string())
+    };
+    value
+        .inspect_err(|e| report.push_str(&format!("\n\nThe file {name} is not valid: {e}")))
+        .ok()
 }
 
 #[cfg(test)]
@@ -432,6 +436,41 @@ mod tests {
         assert_eq!(
             output.usage,
             serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9})
+        );
+    }
+
+    #[test]
+    fn a_fifo_or_a_link_in_the_output_of_a_run_gives_a_note_and_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(out.join("tasks.json"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let host = dir.path().join("host.json");
+        std::fs::write(&host, r#"{"question": "Q", "options": []}"#).unwrap();
+        std::os::unix::fs::symlink(&host, out.join("decision.json")).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let path = dir.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _ = send.send(output(&path, &out, "TOKEN-VALUE", Some(0)));
+        });
+        let output = receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the read of the output blocks");
+        assert!(output.tasks.is_empty());
+        assert!(output.decision.is_none());
+        assert!(
+            output
+                .report
+                .contains("tasks.json is not valid: it is not a regular file")
+        );
+        assert!(
+            output
+                .report
+                .contains("decision.json is not valid: it is not a regular file")
         );
     }
 
