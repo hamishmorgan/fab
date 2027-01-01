@@ -193,9 +193,10 @@ impl Store {
         Ok(value)
     }
 
-    /// Writes a copy of the store to the new file `path`, as one read sees it. The copy has a
-    /// rollback journal, not a write-ahead log, so that it opens read-only on a read-only mount.
-    pub fn copy_to(&self, path: &Path) -> Result<()> {
+    /// Writes a copy of the store to the new file `path`, as one read sees it, with each `token`
+    /// in its text replaced by [`REDACTED`](crate::sandbox::REDACTED). The copy has a rollback
+    /// journal, not a write-ahead log, so that it opens read-only on a read-only mount.
+    pub fn copy_to(&self, path: &Path, token: &str) -> Result<()> {
         let mut copy =
             Connection::open(path).with_context(|| format!("cannot make {}", path.display()))?;
         // One step of all pages is one read, so the copy is consistent while other processes
@@ -207,6 +208,11 @@ impl Store {
         );
         drop(backup);
         copy.pragma_update(None, "journal_mode", "DELETE")?;
+        if !token.is_empty() {
+            redact(&mut copy, token)?;
+        }
+        // The free pages can still have the token, and VACUUM writes the file again without them.
+        copy.execute_batch("VACUUM")?;
         Ok(())
     }
 
@@ -252,6 +258,47 @@ fn migrate_steps(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// Replaces each `token` in each text value of the store of `conn` with
+/// [`REDACTED`](crate::sandbox::REDACTED). A token has no characters that JSON escapes, so this
+/// also replaces it in the JSON of the events. The triggers that keep the events unchangeable go
+/// during the change, and come back the same.
+fn redact(conn: &mut Connection, token: &str) -> Result<()> {
+    let tx = conn.transaction()?;
+    let names = |sql: &str| -> Result<Vec<(String, String)>> {
+        let mut statement = tx.prepare(sql)?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+    let triggers = names("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")?;
+    let tables = names(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )?;
+    for (name, _) in &triggers {
+        tx.execute_batch(&format!("DROP TRIGGER \"{name}\""))?;
+    }
+    for (table, _) in &tables {
+        let columns: Vec<String> = {
+            let mut statement = tx.prepare("SELECT name FROM pragma_table_info(?1)")?;
+            let rows = statement.query_map([table], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for column in columns {
+            tx.execute(
+                &format!(
+                    "UPDATE \"{table}\" SET \"{column}\" = replace(\"{column}\", ?1, ?2) \
+                     WHERE typeof(\"{column}\") = 'text' AND instr(\"{column}\", ?1) > 0"
+                ),
+                [token, crate::sandbox::REDACTED],
+            )?;
+        }
+    }
+    for (_, sql) in &triggers {
+        tx.execute_batch(sql)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn schema_version(conn: &Connection) -> Result<usize> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     Ok(usize::try_from(version)?)
@@ -284,7 +331,7 @@ mod tests {
         let view = dir.path().join("view");
         std::fs::create_dir(&view).unwrap();
         let copy = view.join("store.db");
-        store.copy_to(&copy).unwrap();
+        store.copy_to(&copy, "TOKEN-VALUE").unwrap();
         crate::task::add(&mut store, "tester", "Two", "", None, &[]).unwrap();
         // A reader of a store in WAL mode writes next to the store; a reader of the copy does not.
         for file in [&copy, &view] {
@@ -300,6 +347,39 @@ mod tests {
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .unwrap();
         assert_eq!(mode, "delete");
+    }
+
+    #[test]
+    fn a_copy_of_the_store_has_no_token_and_keeps_its_events_unchangeable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("store.db")).unwrap();
+        let task =
+            crate::task::add(&mut store, "tester", "One TOKEN-VALUE", "", None, &[]).unwrap();
+        crate::session::create(&mut store, "tester", task.id, "a-session").unwrap();
+        let run = crate::session::start_run(&mut store, "tester", task.id, "start").unwrap();
+        let usage = serde_json::json!({"cost_usd": 1});
+        crate::session::end_run(
+            &mut store,
+            "tester",
+            &run,
+            Some(0),
+            &usage,
+            "It is TOKEN-VALUE.",
+        )
+        .unwrap();
+        let copy = dir.path().join("copy.db");
+        store.copy_to(&copy, "TOKEN-VALUE").unwrap();
+        let bytes = std::fs::read(&copy).unwrap();
+        assert!(!bytes.windows(11).any(|w| w == b"TOKEN-VALUE"));
+        let read = Store::open_read_only(&copy).unwrap();
+        let tasks = crate::task::list(&read, crate::task::States::All).unwrap();
+        assert_eq!(tasks[0].title, "One [the token of the agent]");
+        let events = crate::event::list(&read, &crate::event::Filter::default()).unwrap();
+        let ended = events.iter().find(|e| e.kind == "run.ended").unwrap();
+        assert_eq!(ended.data["report"], "It is [the token of the agent].");
+        drop(read);
+        let conn = Connection::open(&copy).unwrap();
+        assert!(conn.execute("DELETE FROM events", []).is_err());
     }
 
     #[test]

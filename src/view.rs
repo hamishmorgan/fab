@@ -1,11 +1,12 @@
 //! The view of a run: what its builder reads of the history of the fab. The view is a directory
-//! with a copy of the store, `store.db`, and a copy of the runs of all tasks, in `tasks/<task>/runs/<run>`,
-//! as in the home of the fab. The runner makes it before the run starts, and the sandbox shows it
-//! read-only, so the builder reads the state at the start of its run.
+//! with a copy of the store, `store.db`, and a copy of the runs of all tasks, in
+//! `tasks/<task>/runs/<run>`, as in the home of the fab. The runner makes it before the run
+//! starts, and the sandbox shows it read-only, so the builder reads the state at the start of its
+//! run.
 //!
-//! No file of the view has the token of the agent. The view has no symbolic links, and no output
-//! directory of a run that has not ended, which its builder can still change. The view does not
-//! copy the clones or the homes of the builders.
+//! No file of the view, the store included, has the token of the agent. The view has no symbolic
+//! links, and no output directory of a run that has not ended, which its builder can still change.
+//! The view does not copy the clones or the homes of the builders.
 
 use crate::Store;
 use crate::layout::Layout;
@@ -21,7 +22,7 @@ pub fn make(layout: &Layout, store: &Path, token: &str, view: &Path) -> Result<(
             .with_context(|| format!("cannot remove the old view {}", view.display()))?;
     }
     std::fs::create_dir_all(view)?;
-    Store::open_read_only(store)?.copy_to(&view.join("store.db"))?;
+    Store::open_read_only(store)?.copy_to(&view.join("store.db"), token)?;
     let seen = Layout {
         home: view.to_path_buf(),
     };
@@ -160,7 +161,7 @@ mod tests {
 
     #[test]
     fn a_new_view_replaces_the_old_one_and_has_no_other_views() {
-        let (root, layout) = setup();
+        let (_root, layout) = setup();
         let view = layout.view(1);
         std::fs::create_dir_all(&view).unwrap();
         std::fs::write(view.join("old"), "").unwrap();
@@ -179,6 +180,5 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(task, ["runs"]);
-        drop(root);
     }
 }

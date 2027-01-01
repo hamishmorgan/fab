@@ -155,7 +155,7 @@ impl Runner for Sandbox {
 echo $$ > "$RUN/pid"
 "$@" > "$RUN/transcript.jsonl" 2> "$RUN/agent.err"
 status=$?
-rm -rf "$VIEW"
+rm -rf "$FAB_HOME"
 echo $status > "$RUN/exit"
 "#;
         // The environment is new, and the token is only in it: arguments are visible to all users.
@@ -171,7 +171,6 @@ echo $status > "$RUN/exit"
             .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
             .env("CLAUDE_CODE_OAUTH_TOKEN", &self.token)
             .env("FAB_OUT", &out)
-            .env("VIEW", &view)
             // The command fab reads the view, as the home of a fab, and changes nothing.
             .env("FAB_HOME", &view)
             .env("FAB_STORE", view.join("store.db"))
@@ -686,12 +685,14 @@ prompt=$(head -n 1)
 echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
 "#;
 
-    /// A fake agent that reads the view of its run: it lists the tasks, tries to add one, and reads
-    /// the transcript of run 1 of task 3. It writes what it finds to $FAB_OUT/look.txt.
+    /// A fake agent that reads the view of its run: it lists the tasks and the events, tries to add
+    /// a task, and reads the transcript of run 1 of task 3. It writes what it finds to
+    /// $FAB_OUT/look.txt.
     const VIEW: &str = r#"#!/usr/bin/env bash
 cat > /dev/null
 {
   fab task list
+  fab events
   fab task add --title Two 2>&1
   cat "$FAB_HOME/tasks/3/runs/1/transcript.jsonl"
 } > "$FAB_OUT/look.txt"
@@ -876,6 +877,10 @@ echo '{"type":"result","result":"Looked."}'
             "The token is not a token.\n",
         )
         .unwrap();
+        // The token in the store: the body of a task, and its event.
+        let mut store = crate::Store::open(&sandbox.store).unwrap();
+        crate::task::add(&mut store, "tester", "Two", "not a token", None, &[]).unwrap();
+        drop(store);
         let run = run(1);
         sandbox.start(&run, "an-id", false, "Look.").unwrap();
         let (exit, output) = wait(&sandbox, &run);
@@ -893,7 +898,7 @@ echo '{"type":"result","result":"Looked."}'
             crate::task::list(&store, crate::task::States::All)
                 .unwrap()
                 .len(),
-            1
+            2
         );
         // The run removes its view when it ends.
         assert!(!sandbox.layout.view(7).exists());
