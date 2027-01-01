@@ -46,9 +46,30 @@ A task can wait for other tasks. The tick takes no step for a task while a task 
 
 Each wait records an event: `task.added` gives the waits of a new task, and `task.waited` and `task.unwaited` give each change.
 
+## Objectives
+
+An objective is a state that the fab keeps, for example "Each command of fab has a test that runs it". It has a title, a statement, which is the state in prose, and a state: `unknown` until its first assessment, and then `met` or `unmet`, with the time and the reasons of the newest assessment. An objective is not a metric: an agent judges the repository against the statement.
+
+Each objective has a routine for each of its triggers. The task of the routine assesses the objective. Its builder reads the repository in its sandbox, judges the state against the statement, makes no commits, and writes `$FAB_OUT/assessment.json`: `{"met": true, "reasons": "...", "tasks": []}`. The tick records the assessment as the event `objective.assessed`, and as the state of the objective. It adds the tasks as subtasks of the task of the assessment, except a task whose title an open task of an earlier assessment has, and then marks the task of the assessment as done. The tasks wait for other tasks with `"after"` and `"after_entries"`, as the entries of `tasks.json` do. An assessment that is unmet and gives no tasks goes to the owner as a decision. The builder writes a decision for the work that it cannot do in the sandbox.
+
+The tick records an assessment only from the task of a routine of the objective, which the store gives. So a builder cannot add or change an objective, or change the standard that it is judged by. Only the owner and overseers add and retire objectives, with the command `fab`. An objective has no command that changes its statement: retire it, and add a new one.
+
+A good statement says a state that a reader can check by looking at the repository:
+
+- A state, not an action: "Each command has a test that runs it", not "Add tests for the commands". An action is a task.
+- A state, not a metric: "Each module says what it does not do", not "Coverage is above 80%". A metric is a check, which code runs.
+- One state, which has one reading. Two states are two objectives.
+
+```sh
+fab objective add --title "Tested commands" --statement "Each command of fab has a test that runs it." --every 1d --event pr.merged
+fab objective list
+fab objective show 1     # the objective, its routines, its assessments, and the tasks that they added
+fab objective retire 1   # stops its routines, and drops their open tasks
+```
+
 ## The command `fab`
 
-The command `fab` controls the store: one SQLite file with the tasks, the routines, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. The builder needs the token of the agent in `FAB_OAUTH_TOKEN`, or in `~/.config/fab/env`. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Each command that changes the store, other than `fab tick`, needs an actor: set `FAB_ACTOR` or `--actor` to name who runs it, for example `owner`, or the name of an overseer agent. The actor is a name, not a proof, so no answer in the store approves a change to a protected path. Only a review on GitHub by the account of the owner (`FAB_OWNER`, by default the owner of the repository) approves it, for the commit that it reviews. GitHub does not let an account review its own pull request, so the fab needs a GitHub account of its own: while it uses the account of the owner, a protected change waits. `fab tick` records its own changes as the actor `fab`, the tasks and decisions that a builder writes as the actor `builder/task-<id>`, and the tasks of a routine as the actor `routine/<id>`. `fab tick` does not run the checks or the review, which CI runs, and does not repeat: the loop runs it again.
+The command `fab` controls the store: one SQLite file with the tasks, the routines, the objectives, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. The builder needs the token of the agent in `FAB_OAUTH_TOKEN`, or in `~/.config/fab/env`. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Each command that changes the store, other than `fab tick`, needs an actor: set `FAB_ACTOR` or `--actor` to name who runs it, for example `owner`, or the name of an overseer agent. The actor is a name, not a proof, so no answer in the store approves a change to a protected path. Only a review on GitHub by the account of the owner (`FAB_OWNER`, by default the owner of the repository) approves it, for the commit that it reviews. GitHub does not let an account review its own pull request, so the fab needs a GitHub account of its own: while it uses the account of the owner, a protected change waits. `fab tick` records its own changes as the actor `fab`, the tasks, decisions, and assessments that a builder writes as the actor `builder/task-<id>`, and the tasks of a routine as the actor `routine/<id>`. `fab tick` does not run the checks or the review, which CI runs, and does not repeat: the loop runs it again.
 
 `fab ui` serves read-only web pages about the store and the runs: the open decisions, the running runs, the tasks, the routines with their tasks and events, the events, and each run with its report, prompt, and transcript. It listens on `127.0.0.1:7070`. `--addr` or `FAB_UI_ADDR` changes the address, which must be a loopback address. The UI has no authentication, so reach it from another host through an SSH tunnel: run `ssh -N -L 7070:127.0.0.1:7070 <host>`, and then open `http://localhost:7070/`. The UI needs the repository in `--repo` or `FAB_REPO`, for the links to pull requests. It needs the token of the agent, as the tick does, to remove it from the text that it shows. It opens the store read-only, and does not change any file. When the file of its binary changes, it runs the new file in its own process, with the same arguments, so that it runs the newest build: [`factory/README.md`](factory/README.md#run-the-ui) says how to run it as a service.
 
@@ -63,7 +84,7 @@ Beads is an established tool that could replace the store. The fab does not use 
 | `factory/` | The loop, which runs the tick on a host. |
 | `review/` | The review. |
 | `checks/` | The checks. |
-| `src/`, `Cargo.toml` | The library: the store and its only writer, the routines, the trust record, the gate, the tick, and the UI. Also the command `fab`. |
+| `src/`, `Cargo.toml` | The library: the store and its only writer, the routines, the objectives, the trust record, the gate, the tick, and the UI. Also the command `fab`. |
 | `tests/` | The tests of the command `fab`. |
 | `.github/` | The workflows that run the checks and the review. |
 | `.githooks/` | The secret check before each commit. |

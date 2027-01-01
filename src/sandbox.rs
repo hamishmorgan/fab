@@ -227,7 +227,12 @@ echo $? > "$RUN/exit"
                 .ok()
                 .and_then(|exit| exit.trim().parse().ok())
         };
-        let ended = |exit| Ok(RunState::Ended(exit, output(&dir, &out, &self.token, exit)));
+        let ended = |exit| {
+            Ok(RunState::Ended(
+                exit,
+                Box::new(output(&dir, &out, &self.token, exit)),
+            ))
+        };
         if let Some(exit) = exit() {
             return ended(Some(exit));
         }
@@ -378,6 +383,14 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
                 .push_str(&format!("\n\nThe file decision.json is not valid: {e}")),
         }
     }
+    if let Ok(text) = read(out.join("assessment.json")) {
+        match serde_json::from_str(&text) {
+            Ok(assessment) => output.assessment = Some(assessment),
+            Err(e) => output
+                .report
+                .push_str(&format!("\n\nThe file assessment.json is not valid: {e}")),
+        }
+    }
     output
 }
 
@@ -418,6 +431,28 @@ mod tests {
             output.usage,
             serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9})
         );
+    }
+
+    #[test]
+    fn the_output_of_a_run_has_its_assessment() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(
+            out.join("assessment.json"),
+            r#"{"met": false, "reasons": "No test.", "tasks": [{"title": "Add a test"}]}"#,
+        )
+        .unwrap();
+        let assessment = output(dir.path(), &out, "TOKEN-VALUE", Some(0))
+            .assessment
+            .unwrap();
+        assert!(!assessment.met);
+        assert_eq!(assessment.reasons, "No test.");
+        assert_eq!(assessment.tasks[0].title, "Add a test");
+        std::fs::write(out.join("assessment.json"), r#"{"met": true}"#).unwrap();
+        let output = output(dir.path(), &out, "TOKEN-VALUE", Some(0));
+        assert!(output.assessment.is_none());
+        assert!(output.report.contains("assessment.json is not valid"));
     }
 
     #[test]
@@ -646,7 +681,7 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
                 eprintln!(
                     "The run ended with the exit status {exit:?}, and the errors {errors:?}."
                 );
-                return (exit, output);
+                return (exit, *output);
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }

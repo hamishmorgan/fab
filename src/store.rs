@@ -100,6 +100,22 @@ CREATE TABLE waits (
   CHECK (task <> after)
 );
 "#,
+    r#"
+-- An objective: a state that the fab keeps, in prose, which the tasks of its routines assess.
+CREATE TABLE objectives (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  statement TEXT NOT NULL,
+  -- The newest assessment: 1 when met, 0 when unmet, and NULL before the first.
+  met INTEGER,
+  reasons TEXT,
+  assessed_at TEXT,
+  retired_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+-- The objective that the tasks of the routine assess.
+ALTER TABLE routines ADD COLUMN objective INTEGER REFERENCES objectives (id);
+"#,
 ];
 
 /// An open store.
