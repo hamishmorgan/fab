@@ -7,8 +7,10 @@
 
 mod events;
 mod html;
+mod objective;
 mod overview;
 mod parts;
+mod restart;
 mod routine;
 mod run;
 mod server;
@@ -22,6 +24,7 @@ use anyhow::Result;
 use html::Html;
 use std::path::PathBuf;
 
+pub use restart::Binary;
 pub use server::serve;
 
 /// What the UI reads.
@@ -68,6 +71,9 @@ impl Ui {
         }
         if let Some(id) = id(path, "/tasks/") {
             return Ok(task::page(self, store, id)?.map(ok));
+        }
+        if let Some(id) = id(path, "/objectives/") {
+            return Ok(objective::page(self, store, id)?.map(ok));
         }
         if path == "/routines" {
             return Ok(Some(ok(routine::list(self, store)?)));

@@ -36,6 +36,8 @@ pub trait Forge {
     fn merge(&self, number: i64, head: &str) -> Result<()>;
     /// What the builder needs to know to fix the step: a log of the failed checks, or the review.
     fn feedback(&self, number: i64, step: &Step) -> Result<String>;
+    /// Runs the review of the commit `head` again, after the review ended with an error.
+    fn rerun_review(&self, head: &str) -> Result<()>;
 }
 
 /// The result of an update of a pull request.
@@ -283,9 +285,34 @@ fn step(
         decision::ask(store, ACTOR, id, &stuck(id, question.to_string()))?;
         return Ok(());
     };
-    let state = forge.pull_request(pr)?;
+    let mut state = forge.pull_request(pr)?;
     let head = state.head.clone();
+    let rerun = rerun_at(store, id, &head)?;
+    if let Some(at) = rerun {
+        // The wait for the result of the review starts again at the rerun.
+        state.age = state.age.min(settings.now.saturating_sub(at));
+    }
     let mut step = gate::step(&state);
+    if matches!(step, Step::RerunReview) {
+        step = match rerun {
+            // An error says nothing about the change, and its cause, such as the usage limit,
+            // can go away, so the review runs again once after a wait.
+            None => {
+                let after = (state.review_at + WAIT).max(paused_until(store)?);
+                if settings.now >= after {
+                    forge.rerun_review(&head)?;
+                    let data = json!({"pr": pr, "head": head, "at": settings.now});
+                    record(store, id, "review.rerun", data)?;
+                }
+                Step::Wait("review")
+            }
+            Some(at) if state.review_at > at || settings.now > at + gate::STALE => {
+                Step::Owner("the review ended with an error")
+            }
+            // The error is from before the rerun, which has not given a result yet.
+            Some(_) => Step::Wait("review"),
+        };
+    }
     // GitHub can refuse the update for a conflict before it says that the pull request conflicts.
     if matches!(step, Step::Update) && forge.update(pr)? == Update::Conflict {
         step = Step::FixConflict;
@@ -310,7 +337,8 @@ fn step(
             };
             decision::ask(store, ACTOR, id, &question)?;
         }
-        Step::Wait(_) => {}
+        // The tick replaced the step RerunReview above.
+        Step::Wait(_) | Step::RerunReview => {}
         Step::FixChecks | Step::FixReview | Step::FixConflict => {
             if session.fed_head.as_deref() == Some(head.as_str()) {
                 if session.asked_head.as_deref() != Some(head.as_str()) {
@@ -433,6 +461,20 @@ fn limited(store: &Store, task: i64) -> Result<Option<String>> {
         .rfind(|e| e.kind == "run.started" || e.kind == "run.limited")
         .filter(|e| e.kind == "run.limited")
         .and_then(|e| e.data["reason"].as_str().map(str::to_string)))
+}
+
+/// When the tick ran the review of the commit `head` of a task again, if it did, in seconds
+/// since 1970.
+fn rerun_at(store: &Store, task: i64, head: &str) -> Result<Option<u64>> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        kind: Some("review.rerun".to_string()),
+        ..Default::default()
+    };
+    Ok(event::list(store, &filter)?
+        .iter()
+        .rfind(|e| e.data["head"] == head)
+        .and_then(|e| e.data["at"].as_u64()))
 }
 
 /// The end of the prompt of each resume.

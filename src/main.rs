@@ -215,8 +215,14 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let path = cli.store.map_or_else(default_store, Ok)?;
     if let Command::Ui { addr, repo } = cli.command {
-        // The UI only reads, so it opens the store read-only, and does not make it.
-        Store::open_read_only(&path)?;
+        // The UI only reads, so it does not make the store. It starts when the store has another
+        // version, and each page names the fix, because a new build can start before the tick
+        // brings the store to its version.
+        anyhow::ensure!(
+            path.is_file(),
+            "the store {} does not exist: `fab tick` makes it",
+            path.display()
+        );
         let home = layout::default_home().context("set FAB_HOME or HOME")?;
         let ui = fab::ui::Ui {
             store: path,
@@ -224,9 +230,18 @@ fn run(cli: Cli) -> Result<()> {
             token: token()?,
             repo,
         };
-        return fab::ui::serve(&ui, addr, |addr| {
-            print(&serde_json::json!({"url": format!("http://{addr}/")}))
-        });
+        let mut binary = fab::ui::Binary::current()?;
+        return fab::ui::serve(
+            &ui,
+            addr,
+            |addr| print(&serde_json::json!({"url": format!("http://{addr}/")})),
+            // A new file that does not run does not stop the UI: the old code serves on.
+            || {
+                if let Err(err) = binary.run_if_changed() {
+                    eprintln!("fab: {err:#}");
+                }
+            },
+        );
     }
     let mut store = Store::open(&path)?;
     let actor = || {

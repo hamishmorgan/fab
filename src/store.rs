@@ -149,10 +149,16 @@ impl Store {
             .with_context(|| format!("cannot open {} to read", path.display()))?;
         conn.busy_timeout(Duration::from_secs(10))?;
         let version = schema_version(&conn)?;
+        let known = MIGRATIONS.len();
         anyhow::ensure!(
-            version == MIGRATIONS.len(),
-            "the store has schema version {version}, and this fab reads only version {}",
-            MIGRATIONS.len()
+            version >= known,
+            "the store has schema version {version}, and this fab reads only version {known}: the \
+             next `fab tick` brings the store to version {known}"
+        );
+        anyhow::ensure!(
+            version == known,
+            "the store has schema version {version}, and this fab reads only version {known}: run \
+             the newest build of fab"
         );
         Ok(Store { conn })
     }
@@ -215,6 +221,27 @@ mod tests {
         let tasks = crate::task::list(&store, crate::task::States::All).unwrap();
         assert_eq!(tasks.len(), 1);
         assert!(crate::task::add(&mut store, "tester", "Two", "", None, &[]).is_err());
+    }
+
+    #[test]
+    fn a_store_of_another_version_does_not_open_read_only_and_the_error_names_the_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = Store::open(&path).unwrap();
+        let error = |version: usize| {
+            store
+                .conn()
+                .pragma_update(None, "user_version", i64::try_from(version).unwrap())
+                .unwrap();
+            format!("{:#}", Store::open_read_only(&path).err().unwrap())
+        };
+        let older = error(MIGRATIONS.len() - 1);
+        assert!(
+            older.contains("the next `fab tick` brings the store"),
+            "{older}"
+        );
+        let newer = error(MIGRATIONS.len() + 1);
+        assert!(newer.contains("run the newest build of fab"), "{newer}");
     }
 
     #[test]
