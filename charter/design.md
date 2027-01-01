@@ -2,7 +2,7 @@
 
 ## Value
 
-The other decisions of the charter say how the fab works; this decision says what the fab is. [README.md](../README.md) says how the code works. Where the code differs from this design, the code is wrong, and an assessment adds tasks to close the difference. An agent that finds this design wrong proposes a change to it, as [change proposals](change-proposals.md) says.
+The other decisions of the charter say how the fab works; this decision says what the fab is. [README.md](../README.md) says how the code works. Where the code differs from this design, the code is wrong, and the fab closes the difference with tasks. An agent that finds this design wrong proposes a change to it, as [change proposals](change-proposals.md) says.
 
 ### Work model
 
@@ -18,7 +18,7 @@ Each concept is a record in the store, the SQLite file of the fab, or a file in 
 ### Components
 
 - **The store** has one library as its only writer. The library checks each change, and records its event in the same transaction.
-- **The command `fab`** controls each part of the store for the owner. The [overseers](overseers.md) use it for each action except an answer to a decision in the store. Each command that changes the store records an event with its actor.
+- **The command `fab`** controls each part of the store for the owner. Overseer agents, as [overseers](overseers.md) says, use it for each action except an answer to a decision in the store, which only the owner gives. Each command that changes the store records an event with its actor.
 - **The tick** fires the routines, starts and resumes agents, and takes the next step for each task. It runs one agent in each slot at most, and the number of slots is a setting from 2 to 4. It stops starting runs on a subscription while the usage limit of that subscription is reached. A loop runs the tick on the host, as a service that starts when the host starts.
 - **The sandbox** runs one agent in its own checkout, with no credentials for the forge.
 - **The review** runs in CI after the checks, with one reviewer for each lens, a file in `review/lenses/` that names one aspect to check. A reviewer has only tools that read files. The review sets a required status.
@@ -27,7 +27,7 @@ Each concept is a record in the store, the SQLite file of the fab, or a file in 
 
 ### Agents of the fab
 
-Each agent of the fab has one role. The overseers are not agents of the fab. The roles are:
+Each agent of the fab has one role. Overseer agents are not agents of the fab. The roles are:
 
 - A **builder** makes the change of a task, on the branch of that task, and owns its pull request until it merges: it fixes the failed checks, the blocking findings, and the conflicts.
 - An **assessor** judges an objective, and commits nothing.
