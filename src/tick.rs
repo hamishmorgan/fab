@@ -550,8 +550,9 @@ $FAB_OUT are writable. The sandbox hides /home, /root, /tmp, /run/user, the home
 the home of the fab, where the store and the runs are. Instead, $FAB_HOME is a read-only copy of \
 the store and of the runs, from the start of your run, without the token of the agent. Read the \
 store only with the command `fab`, not with SQL: for example `fab task show <id>`, and \
-`fab events --subject task/<id>`, which gives the runs of a task and their reports. The prompt, the \
-transcript, and the output of each run are in $FAB_HOME/tasks/<task>/runs/<run>. Here `fab` refuses \
+`fab events --subject task/<id>`, which gives the runs of a task and their reports. The prompt and the \
+transcript of each run, and the output of each run that has ended, are in \
+$FAB_HOME/tasks/<task>/runs/<run>. Here `fab` refuses \
 each change: you add tasks and decisions only through $FAB_OUT. Each task that you add must be work \
 that a builder in the same sandbox can do. Other work, such as work on the host or on GitHub, goes \
 in a decision for the owner.
