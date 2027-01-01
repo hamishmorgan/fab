@@ -223,6 +223,9 @@ fn step(
         }
     }
     let session = session::get(store, id)?;
+    // The builder of a task that assesses an objective commits nothing, so its resumes ask for no
+    // commits.
+    let assesses = objective::of_task(store, id)?.is_some();
     if !answers.is_empty() {
         if *busy >= settings.slots {
             return Ok(());
@@ -235,7 +238,8 @@ fn step(
                 d.answer.as_deref().unwrap_or_default()
             ));
         }
-        prompt.push_str(&format!("\n{RESUME}"));
+        let resume = if assesses { ASSESS_RESUME } else { RESUME };
+        prompt.push_str(&format!("\n{resume}"));
         let session = match session {
             Some(s) => s,
             None => session::create(store, ACTOR, id, &runner.new_session()?)?,
@@ -253,7 +257,8 @@ fn step(
         // The run did not do its work, so the same session resumes it, with the same reason.
         if *busy < settings.slots {
             let session = session.expect("a run has a session");
-            if let Err(err) = begin(store, runner, &session, &task, &why, LIMITED) {
+            let prompt = if assesses { ASSESS_LIMITED } else { LIMITED };
+            if let Err(err) = begin(store, runner, &session, &task, &why, prompt) {
                 // A retry that did not start did not do the work either, so the next tick tries
                 // again, with no wait.
                 let data = json!({"run": null, "reason": why, "until": settings.now});
@@ -387,6 +392,11 @@ const LIMITED: &str = "Your last run stopped at the usage limit of the subscript
 reset. Continue the work that your last prompt asked for. Commit, run checks/all.sh, and stop. \
 Your final message is your report.";
 
+/// The prompt that resumes an assessment that stopped at the usage limit.
+const ASSESS_LIMITED: &str = "Your last run stopped at the usage limit of the subscription, and the limit \
+has reset. Continue the assessment that your last prompt asked for. Commit nothing, write \
+$FAB_OUT/assessment.json, and stop. Your final message is your report.";
+
 /// The report of the agent says that it stopped at a usage limit, for example
 /// "You've hit your 5-hour limit · resets 8:50pm (Europe/London)". The agent gives the reset
 /// time in a time zone, and the fab has no time zone database, so the runner gives the reset time
@@ -430,6 +440,11 @@ const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. I
 narrow the problem, do not try more of the same: write a decision to $FAB_OUT/decision.json, and \
 stop. Your final message is your report.";
 
+/// The end of the prompt of each resume of an assessment.
+const ASSESS_RESUME: &str = "Continue the assessment with this. Commit nothing, write \
+$FAB_OUT/assessment.json, and stop. If your attempts do not narrow the problem, do not try more of the \
+same: write a decision to $FAB_OUT/decision.json, and stop. Your final message is your report.";
+
 /// The way to approve a protected change while the fab uses the account of the owner.
 const OWN_ACCOUNT: &str = "Give the fab a GitHub account of its own, so that the account FAB_OWNER can review \
 the pull request, and approve it on GitHub.";
@@ -458,21 +473,14 @@ fn reason(step: &Step) -> &'static str {
     }
 }
 
-/// The first prompt of a builder. The builder of a task that assesses an objective makes no
-/// commits, so its prompt says nothing of commits, checks, or pull requests.
+/// The first prompt of a builder. The builder of a task that assesses an objective commits
+/// nothing, so its prompt asks for no commits, no checks, and no pull request.
 fn first_prompt(task: &task::Task, assesses: bool) -> String {
     let work = if assesses {
-        "Your task assesses an objective: you judge the repository, and you do not change it. Read \
-the repository, and run what you need. Commit nothing, and leave the checkout as you found it. Write \
-your assessment to the file $FAB_OUT/assessment.json, as the task below says, and then stop. Code \
-records the assessment, and no pull request follows.
+        "Your task assesses an objective. Do what the task below says. Commit nothing, and stop. \
+Code records the assessment, and no pull request follows.
 
-To make a task of your assessment wait, so that no builder starts it until the tasks that it waits \
-for are done, give its object \"after\" (an array of the ids of existing tasks), \"after_entries\" \
-(an array of the positions of earlier entries in the same list; the first entry is 1), or both. If \
-the task needs a decision by the owner, write an object with \"question\", \"options\" (an array of \
-strings), and \"recommendation\" to $FAB_OUT/decision.json, and stop. This session resumes with the \
-answer."
+Your assessment can add tasks, as the task below says."
     } else {
         "You have no GitHub credentials. Do not push. Commit your work on the current branch, in small commits \
 that each have one subject. Run checks/all.sh before you stop, and fix what it finds. Leave nothing \
@@ -480,18 +488,17 @@ uncommitted. After you stop, code pushes your commits and opens a pull request. 
 resumes with the results of the checks and of an independent review, which you then fix.
 
 To add tasks for other work that you find, write a JSON array of objects with \"title\" and \"body\" to \
-the file $FAB_OUT/tasks.json. To make a task wait, so that no builder starts it until the tasks that \
-it waits for are done, give its object \"after\" (an array of the ids of existing tasks), \
-\"after_entries\" (an array of the positions of earlier entries in the same file; the first entry is \
-1), or both. If the task needs a decision by the owner, write an object with \
-\"question\", \"options\" (an array of strings), and \"recommendation\" to $FAB_OUT/decision.json, and \
-stop. This session resumes with the answer."
+the file $FAB_OUT/tasks.json."
     };
     format!(
         "You are the builder of a task of the fab: a software factory that improves its own code. This \
 checkout is the repository of the fab, on the branch of your task. Read AGENTS.md first, and obey it.
 
-{work}
+{work} To make a task wait, so that no builder starts it until the tasks that it waits for are done, \
+give its object \"after\" (an array of the ids of existing tasks), \"after_entries\" (an array of the \
+positions of earlier entries in the same array; the first entry is 1), or both. If the task needs a \
+decision by the owner, write an object with \"question\", \"options\" (an array of strings), and \
+\"recommendation\" to $FAB_OUT/decision.json, and stop. This session resumes with the answer.
 
 The sandbox shows the host read-only. Of the host, only this checkout, your home directory, and \
 $FAB_OUT are writable. The sandbox hides /home, /root, /tmp, /run/user, and the home of the user, \

@@ -1162,6 +1162,29 @@ fn an_unmet_assessment_with_no_tasks_goes_to_the_owner() {
 }
 
 #[test]
+fn an_assessment_resumes_with_prompts_that_ask_for_no_commits() {
+    let mut fab = Fab::new();
+    let (_, task) = assessing(&mut fab);
+    fab.end(task, None, assessed(false, &[]));
+    fab.tick();
+    fab.answer_last("Look again.");
+    fab.tick();
+    let answer = fab.last_prompt();
+    assert!(answer.contains("Look again."));
+    fab.end(task, None, limited(None));
+    fab.tick();
+    fab.now += WAIT;
+    fab.tick();
+    let limit = fab.last_prompt();
+    assert!(limit.contains("usage limit"));
+    for prompt in [answer, limit] {
+        assert!(prompt.contains("Commit nothing"));
+        assert!(prompt.contains("$FAB_OUT/assessment.json"));
+        assert!(!prompt.contains("checks/all.sh"));
+    }
+}
+
+#[test]
 fn a_builder_output_cannot_change_an_objective() {
     let mut fab = Fab::new();
     let (id, assessment) = assessing(&mut fab);
