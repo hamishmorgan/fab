@@ -88,3 +88,11 @@ fn subject(html: &mut Html, subject: &str) {
         _ => html.text(subject),
     };
 }
+
+/// A link to pull request `pr` of the repository `repo` on GitHub.
+pub fn pr_link(html: &mut Html, repo: &str, pr: i64) {
+    html.link(
+        &format!("https://github.com/{repo}/pull/{pr}"),
+        &format!("#{pr}"),
+    );
+}

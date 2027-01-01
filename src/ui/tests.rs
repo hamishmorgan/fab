@@ -95,7 +95,8 @@ fn the_overview_has_the_open_decisions_the_runs_the_task_tree_and_the_events() {
         tree.find("<ul>").unwrap() < tree.find("Child task").unwrap(),
         "{page}"
     );
-    assert!(!page[runs..newest].contains("Done task"), "{page}");
+    let done = at(&page, "<h2>Done tasks");
+    assert!(!page[runs..done].contains("Done task"), "{page}");
     at(&page, &format!("href=\"/tasks/{child}\""));
     // The newest event comes first.
     let events = at(&page, "run.started");
@@ -375,6 +376,7 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
         &format!("/tasks/{child}"),
         &format!("/runs/{run}"),
         "/events",
+        "/tasks",
     ]
     .iter()
     .map(|url| f.page(url))
@@ -433,3 +435,5 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
     let page = f.page(&format!("/tasks/{first}"));
     at(&page, &format!("href=\"/tasks/{id}\""));
 }
+
+mod tasks;
