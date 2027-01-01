@@ -18,11 +18,11 @@ Each concept is a record in the store, the SQLite file of the fab, or a file in 
 ### Components
 
 - **The store** has one library as its only writer. The library checks each change, and records its event in the same transaction.
-- **The command `fab`** controls each part of the store for the owner. Overseer agents, as [overseers](overseers.md) says, use it for each action except an answer to a decision in the store, which only the owner gives. Each command that changes the store records an event with its actor.
+- **The command `fab`** controls each part of the store for the owner. Overseer agents, as [overseers](overseers.md) says, use it for each action except an answer to a decision in the store and the acceptance of a change, which only the owner gives. Each command that changes the store records an event with its actor.
 - **The tick** fires the routines, starts and resumes agents, and takes the next step for each task. It runs one agent in each slot at most, and the number of slots is a setting from 2 to 4. It stops starting runs on a subscription while the usage limit of that subscription is reached. A loop runs the tick on the host, as a service that starts when the host starts.
 - **The sandbox** runs one agent in its own checkout, with no credentials for the forge.
 - **The review** runs in CI after the checks, with one reviewer for each lens, a file in `review/lenses/` that names one aspect to check. A reviewer has only tools that read files. The review sets a required status.
-- **The gate** merges one change at a time, after the checks pass and the review of its newest commit has no blocking findings, or the owner accepts it. It sends each change to a protected path to the owner.
+- **The gate** merges one change at a time, after the checks pass on its newest commit. It also needs a review of that commit with no blocking findings, or the acceptance of the owner. It sends each change to a protected path to the owner.
 - **The UI** shows each record of the store, down to each event and transcript. For each merged change, it shows its cost in usage, and whether it needed the owner. It takes the same actions as the command `fab`.
 
 ### Agents of the fab
