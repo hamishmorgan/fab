@@ -6,21 +6,21 @@ The other decisions of the charter say how the fab works; this decision says wha
 
 ### Work model
 
-Each concept is a record in the store, the SQLite file of the fab, or a file in a repository. Code makes each change of state, and the command `fab` is how people and agents use that code.
+The store is the SQLite file of the fab. Each concept is a record in the store or a file in a repository. Code makes each change of state, and the command `fab` is how people and agents use that code.
 
 - A **project** is a record in the store for one repository, which has its own charter and trust record. The fab is a project, and it can have more projects. The charter of the fab governs how the fab works on each project. The charter of another project governs only the code of that project, and does not override the charter of the fab.
 - A **task** is one job for one agent in one role. A task has a goal, a project, a state, and an actor, who added it. It can have a parent, and it can wait for other tasks.
 - A **run** is one execution of an agent on a task. Each run has a transcript. The runs of one task continue one **session** of the agent, so that the agent keeps its context when its task waits.
 - A **decision in the store** is a question for the owner, as [questions for the owner](owner-questions.md) says. Only the owner answers it.
 - A **routine** is a trigger, a schedule or an event, and a template for a task.
-- An **event** is a permanent record of one thing that happened: a command, a run, a push, a result of the checks, a finding of a review, a decision in the store, an answer, a merge. Events are the receipts of the fab.
+- An **event** is a permanent record of one thing that happened: a command, a run, a push, a result of the checks, a finding of a review, a decision in the store, an answer, a merge.
 - An **objective** is a state that a project keeps, in prose. An **assessment** is a task that judges the objective against the repository and the history of the fab, and adds tasks toward it when it does not hold. The fab adds an assessment of each objective at two times: on a schedule, so that it finds a regression, and when the tasks that the last assessment added are all done or dropped. An assessment that adds no tasks gets no new assessment before the next schedule. The fab adds no assessment of an objective while another assessment of it is open.
 
 ### Agents of the fab
 
 Each agent of the fab has one role. Overseer agents, as [overseers](overseers.md) says, are not agents of the fab. The roles are:
 
-- A **builder** makes the change of a task, which merges as one pull request, on the branch of that task, and owns its pull request until it merges: it fixes the failed checks, the blocking findings, and the conflicts.
+- A **builder** makes the change of a task, which merges as one pull request, on the branch of that task, and owns its pull request until it merges: it fixes the failed checks and the conflicts, and fixes each blocking finding or writes in the change its reason to disagree, as independent review says.
 - An **assessor** does an assessment, and commits nothing.
 - An **auditor** reviews the history of the fab since its last run: the tasks, the runs and their transcripts, the checks, the reviews, the decisions in the store, and the merges. It adds a task for each problem that it finds, and a decision in the store for each question that only the owner can answer.
 - A **reviewer** checks one aspect of a change, without the conclusions of the builder, as [independent review](independent-review.md) says. It has only tools that read files.
@@ -38,7 +38,7 @@ No agent of the fab changes an objective or writes the store directly. A builder
 
 ### The owner
 
-The owner gives direction: the charter, the objectives, and the answers to decisions in the store. The owner does not review each change. The owner checks the receipts in the UI, and approves each change to a protected path on the forge.
+The owner gives direction: the charter, the objectives, and the answers to decisions in the store. The owner does not review each change. The owner checks the events in the UI, and approves each change to a protected path on the forge.
 
 ## Reason
 
