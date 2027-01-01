@@ -83,6 +83,18 @@ impl GitHub {
         Ok(String::from_utf8(out.stdout)?)
     }
 
+    /// The newest commit status `Review` of the commit `head`, if any. The review workflow sets it,
+    /// with the run of the workflow in `target_url`.
+    fn review_status(&self, head: &str) -> Result<Option<Value>> {
+        let combined: Value = serde_json::from_str(
+            &self.gh(&["api", &format!("repos/{}/commits/{head}/status", self.repo)])?,
+        )?;
+        Ok(combined["statuses"]
+            .as_array()
+            .and_then(|s| s.iter().find(|s| s["context"] == "Review"))
+            .cloned())
+    }
+
     fn view(&self, number: i64, fields: &str) -> Result<Value> {
         let n = number.to_string();
         let out = self.gh(&["pr", "view", &n, "--repo", &self.repo, "--json", fields])?;
@@ -111,6 +123,13 @@ impl Forge for GitHub {
             Some("FAILURE") => Outcome::Failure,
             Some("PENDING" | "EXPECTED") => Outcome::Pending,
             Some(_) => Outcome::Error,
+        };
+        let review_at = match review_outcome {
+            Outcome::Error => self
+                .review_status(&head)?
+                .and_then(|s| s["updated_at"].as_str().and_then(seconds))
+                .unwrap_or(0),
+            _ => 0,
         };
         let behind: i64 = self
             .gh(&[
@@ -157,6 +176,7 @@ impl Forge for GitHub {
             head,
             approved: approval,
             age: crate::now().saturating_sub(committed),
+            review_at,
         })
     }
 
@@ -283,6 +303,21 @@ impl Forge for GitHub {
         Ok(())
     }
 
+    fn rerun_review(&self, head: &str) -> Result<()> {
+        let url = self
+            .review_status(head)?
+            .and_then(|s| s["target_url"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let id = run_id(&url);
+        if id.is_empty() {
+            bail!("the status Review of {head} names no run of a workflow: {url:?}");
+        }
+        // A rerun of a run that GitHub started for an event gets the same event, so it reviews
+        // the same head.
+        self.gh(&["run", "rerun", id, "--repo", &self.repo])?;
+        Ok(())
+    }
+
     fn feedback(&self, number: i64, step: &Step) -> Result<String> {
         match step {
             Step::FixChecks => {
@@ -291,11 +326,7 @@ impl Forge for GitHub {
                     .and_then(|c| c["detailsUrl"].as_str())
                     .unwrap_or_default()
                     .to_string();
-                let id = url
-                    .split("/runs/")
-                    .nth(1)
-                    .and_then(|rest| rest.split('/').next())
-                    .unwrap_or_default();
+                let id = run_id(&url);
                 let log = self
                     .gh(&["run", "view", id, "--repo", &self.repo, "--log-failed"])
                     .unwrap_or_else(|e| format!("The log is not available: {e}"));
@@ -337,6 +368,15 @@ impl Forge for GitHub {
             ),
         }
     }
+}
+
+/// The id of the run of a workflow, from its URL, such as
+/// `https://github.com/o/r/actions/runs/123/job/456`.
+fn run_id(url: &str) -> &str {
+    url.split("/runs/")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or_default()
 }
 
 /// The result of an update, from the result of `gh api` for `update-branch`.
@@ -472,6 +512,14 @@ mod tests {
         let author = noreply("hamishmorgan-fab", 42);
         assert_eq!(author.name, "hamishmorgan-fab");
         assert_eq!(author.email, "42+hamishmorgan-fab@users.noreply.github.com");
+    }
+
+    #[test]
+    fn the_url_of_a_run_or_of_its_job_gives_the_id_of_the_run() {
+        let runs = "https://github.com/o/r/actions/runs/123";
+        assert_eq!(run_id(runs), "123");
+        assert_eq!(run_id(&format!("{runs}/job/456")), "123");
+        assert_eq!(run_id("https://example.com/"), "");
     }
 
     #[test]

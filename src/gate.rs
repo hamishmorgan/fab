@@ -52,6 +52,8 @@ pub struct PullRequest {
     pub approved: Option<String>,
     /// The seconds since the newest commit of the pull request.
     pub age: u64,
+    /// When the review ended with an error, in seconds since 1970, or 0 if it did not.
+    pub review_at: u64,
 }
 
 /// The next step for a pull request.
@@ -72,6 +74,9 @@ pub enum Step {
     /// The change is behind the default branch: code updates the branch, and the checks and the
     /// review run again on the result.
     Update,
+    /// The review ended with an error, which says nothing about the change: the review runs
+    /// again.
+    RerunReview,
     /// The change needs the owner: a decision. The text is the reason.
     Owner(&'static str),
     Merge,
@@ -112,7 +117,7 @@ pub fn step(pr: &PullRequest) -> Step {
         Outcome::None | Outcome::Pending => return Step::Wait("review"),
         Outcome::Success => {}
         Outcome::Failure => return Step::FixReview,
-        Outcome::Error => return Step::Owner("the review ended with an error"),
+        Outcome::Error => return Step::RerunReview,
     }
     // Update before the owner approves, so that the owner approves the commit that merges.
     if pr.behind {
@@ -145,6 +150,7 @@ mod tests {
             head: "b".to_string(),
             approved: None,
             age: 0,
+            review_at: 0,
         }
     }
 
@@ -208,10 +214,7 @@ mod tests {
             Step::Wait("review")
         );
         assert_eq!(with(|pr| pr.review = Outcome::Failure), Step::FixReview);
-        assert_eq!(
-            with(|pr| pr.review = Outcome::Error),
-            Step::Owner("the review ended with an error")
-        );
+        assert_eq!(with(|pr| pr.review = Outcome::Error), Step::RerunReview);
     }
 
     #[test]
