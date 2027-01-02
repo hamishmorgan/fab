@@ -104,3 +104,15 @@ fn each_page_that_shows_a_decision_links_to_it_and_to_the_decisions() {
     }
     at(&f.page("/events"), &format!("href=\"/decisions/{id}\""));
 }
+
+#[test]
+fn a_decision_that_a_drop_closed_shows_its_answer_and_who_closed_it() {
+    let mut f = fixture();
+    let task = f.task("The task", "", None);
+    let closed = f.ask(task, "An open question?");
+    task::drop(&mut f.store, "owner", task, "Main has the fix.").unwrap();
+    let page = f.page("/decisions");
+    let closed_row = row(&page, closed);
+    at(&closed_row, "Closed: task 1 was dropped: Main has the fix.");
+    at(&closed_row, "</div></td><td>owner</td>");
+}
