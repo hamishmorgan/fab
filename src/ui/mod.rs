@@ -16,6 +16,7 @@ mod merged;
 mod objective;
 mod overview;
 mod parts;
+mod project;
 mod restart;
 mod routine;
 mod run;
@@ -118,6 +119,12 @@ impl Ui {
         }
         if let Some(id) = id(path, "/routines/") {
             return Ok(routine::page(self, store, id)?.map(ok));
+        }
+        if path == "/projects" {
+            return Ok(Some(ok(project::list(self, store)?)));
+        }
+        if let Some(name) = path.strip_prefix("/projects/") {
+            return Ok(project::page(self, store, name)?.map(ok));
         }
         if let Some(rest) = path.strip_prefix("/runs/") {
             if let Some(id) = rest

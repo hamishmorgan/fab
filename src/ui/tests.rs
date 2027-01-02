@@ -449,6 +449,7 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
         "/decisions",
         "/decisions/1",
         "/merged",
+        "/projects/fab",
     ]
     .iter()
     // The owner sees the most: the pages and their forms.
@@ -516,4 +517,5 @@ mod decisions;
 mod forms;
 mod merged;
 mod objectives;
+mod projects;
 mod tasks;

@@ -19,6 +19,11 @@ pub fn routine_link(html: &mut Html, id: i64, title: &str) {
     );
 }
 
+/// A link to the page of a project.
+pub fn project_link(html: &mut Html, name: &str) {
+    html.link(&format!("/projects/{name}"), &format!("Project {name}"));
+}
+
 /// A link to the page of an objective.
 pub fn objective_link(html: &mut Html, id: i64, title: &str) {
     html.link(
@@ -95,6 +100,10 @@ pub fn events<'e>(html: &mut Html, events: impl Iterator<Item = &'e Event>) {
 /// The subject of an event, as a link to its page when it has one.
 fn subject(html: &mut Html, subject: &str) {
     let page = |prefix: &str| subject.strip_prefix(prefix)?.parse::<i64>().ok();
+    if let Some(name) = subject.strip_prefix("project/") {
+        html.link(&format!("/projects/{name}"), subject);
+        return;
+    }
     match (
         page("task/"),
         page("routine/"),
