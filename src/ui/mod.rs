@@ -88,7 +88,7 @@ impl Ui {
         owner: bool,
     ) -> Result<Option<Response>> {
         if path == "/" {
-            return Ok(Some(ok(overview::page(self, store)?)));
+            return Ok(Some(ok(overview::page(self, store, owner)?)));
         }
         if path == "/tasks" {
             let state = param(query, "state");
@@ -99,7 +99,7 @@ impl Ui {
             return Ok(task::page(self, store, id, owner)?.map(ok));
         }
         if let Some(id) = id(path, "/objectives/") {
-            return Ok(objective::page(self, store, id)?.map(ok));
+            return Ok(objective::page(self, store, id, owner)?.map(ok));
         }
         if path == "/decisions" {
             return Ok(Some(ok(decisions::list(
@@ -115,10 +115,10 @@ impl Ui {
             return Ok(Some(ok(merged::page(self, store)?)));
         }
         if path == "/routines" {
-            return Ok(Some(ok(routine::list(self, store)?)));
+            return Ok(Some(ok(routine::list(self, store, owner)?)));
         }
         if let Some(id) = id(path, "/routines/") {
-            return Ok(routine::page(self, store, id)?.map(ok));
+            return Ok(routine::page(self, store, id, owner)?.map(ok));
         }
         if path == "/projects" {
             return Ok(Some(ok(project::list(self, store)?)));
