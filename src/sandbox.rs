@@ -74,6 +74,18 @@ git -c core.hooksPath=/dev/null -c core.fsmonitor=false bundle create -q "$7/cha
 exit "$status"
 "#;
 
+/// The script outside the sandbox: it runs its arguments, and records the process id and the exit
+/// status, which `state` reads. It removes the view, at `$FAB_VIEW`, before it writes the exit
+/// status, so that it cannot remove the view of the next run. It never uses `$FAB_HOME`, which is
+/// for the command `fab` in the sandbox.
+const OUTER: &str = r#"
+echo $$ > "$RUN/pid"
+"$@" > "$RUN/transcript.jsonl" 2> "$RUN/agent.err"
+status=$?
+rm -rf "$FAB_VIEW"
+echo $status > "$RUN/exit"
+"#;
+
 impl Runner for Sandbox {
     fn new_session(&self) -> Result<String> {
         Ok(std::fs::read_to_string("/proc/sys/kernel/random/uuid")?
@@ -148,16 +160,6 @@ impl Runner for Sandbox {
         let flag = if resume { "--resume" } else { "--session-id" };
 
         // setsid -f starts the run in its own session, so the run lives on after the tick ends.
-        // The outer script records the process id and the exit status, which `state` reads. It
-        // removes the view before it writes the exit status, so that it cannot remove the view of
-        // the next run.
-        let outer = r#"
-echo $$ > "$RUN/pid"
-"$@" > "$RUN/transcript.jsonl" 2> "$RUN/agent.err"
-status=$?
-rm -rf "$FAB_HOME"
-echo $status > "$RUN/exit"
-"#;
         // The environment is new, and the token is only in it: arguments are visible to all users.
         let mut command = Command::new("setsid");
         command
@@ -175,7 +177,8 @@ echo $status > "$RUN/exit"
             .env("FAB_HOME", &view)
             .env("FAB_STORE", view.join("store.db"))
             .env("FAB_READ_ONLY", "1")
-            .args(["-f", "bash", "-c", outer, "run"])
+            .env("FAB_VIEW", &view)
+            .args(["-f", "bash", "-c", OUTER, "run"])
             .args([
                 "bwrap",
                 "--ro-bind",
@@ -231,6 +234,8 @@ echo $status > "$RUN/exit"
             .args(bind("--ro-bind", &prompt_file))
             .arg("--chdir")
             .arg(&clone)
+            // Only the outer script removes the view.
+            .args(["--unsetenv", "FAB_VIEW"])
             .args([
                 "--die-with-parent",
                 "--unshare-pid",
@@ -569,6 +574,31 @@ mod tests {
         assert_eq!(bundle(&out).unwrap(), None);
         std::fs::write(&path, "").unwrap();
         assert_eq!(bundle(&out).unwrap(), Some(path));
+    }
+
+    /// The script of a run removes the view, and never the home of the fab, whatever `FAB_HOME`
+    /// is.
+    #[test]
+    fn the_script_of_a_run_removes_the_view_and_not_the_home_of_the_fab() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("fab");
+        let view = dir.path().join("view");
+        let run = dir.path().join("run");
+        for path in [&home, &view, &run] {
+            std::fs::create_dir(path).unwrap();
+        }
+        std::fs::write(home.join("store.db"), "").unwrap();
+        let status = Command::new("bash")
+            .env("RUN", &run)
+            .env("FAB_HOME", &home)
+            .env("FAB_VIEW", &view)
+            .args(["-c", OUTER, "run", "true"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(home.join("store.db").exists(), "the home of the fab");
+        assert!(!view.exists(), "the view");
+        assert_eq!(std::fs::read_to_string(run.join("exit")).unwrap(), "0\n");
     }
 
     #[test]
