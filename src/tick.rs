@@ -185,6 +185,11 @@ pub fn tick(
     routine::fire(store, settings.now)?;
     let running: Vec<i64> = session::open_runs(store)?.iter().map(|r| r.task).collect();
     let mut busy = running.len();
+    // Fewer runs when the fab uses a usage limit faster than the time passes.
+    let settings = &Settings {
+        slots: crate::pace::slots(&crate::limits::newest(store)?, settings.slots, settings.now),
+        ..settings.clone()
+    };
     // The usage limit is for the whole subscription, so no task starts a run until it resets.
     if settings.now < paused_until(store)? {
         busy = busy.max(settings.slots);
