@@ -20,6 +20,8 @@ pub struct Task {
     pub created_at: String,
     /// The routine that added the task.
     pub routine: Option<i64>,
+    /// The name of the project of the task.
+    pub project: String,
     /// The tasks that this task waits for, done or not.
     pub after: Vec<i64>,
     /// The task is open, and waits for a task that is open. The tick takes no step for it.
@@ -43,16 +45,31 @@ pub enum States {
 }
 
 /// The columns of a task, from the table `tasks`, and its waits.
-const COLUMNS: &str = "id, parent, title, body, state, created_at, routine,
+const COLUMNS: &str = "id, parent, title, body, state, created_at, routine, project,
      (SELECT json_group_array(after) FROM
        (SELECT after FROM waits WHERE waits.task = tasks.id ORDER BY after)),
      state = 'open' AND EXISTS (SELECT 1 FROM waits JOIN tasks AS t ON t.id = waits.after
        WHERE waits.task = tasks.id AND t.state = 'open')";
 
-/// Adds an open task that waits for the tasks in `after`.
+/// Adds an open task that waits for the tasks in `after`, in the project of its parent, or in the
+/// fab.
 pub fn add(
     store: &mut Store,
     actor: &str,
+    title: &str,
+    body: &str,
+    parent: Option<i64>,
+    after: &[i64],
+) -> Result<Task> {
+    add_to(store, actor, None, title, body, parent, after)
+}
+
+/// Adds an open task that waits for the tasks in `after`, in `project`. With no project, the task
+/// is in the project of its parent, or in the fab.
+pub fn add_to(
+    store: &mut Store,
+    actor: &str,
+    project: Option<&str>,
     title: &str,
     body: &str,
     parent: Option<i64>,
@@ -62,12 +79,16 @@ pub fn add(
         if let Some(parent) = parent {
             get_in(tx, parent)?;
         }
-        insert(tx, actor, title, body, parent, after, None)
+        if let Some(project) = project {
+            crate::project::get_in(tx, project)?;
+        }
+        insert(tx, actor, title, body, parent, after, None, project)
     })
 }
 
 /// Adds an open task that waits for the tasks in `after`, in a transaction. A task from a routine
-/// gives the routine.
+/// gives the routine. With no project, the task is in the project of its parent, or in the fab.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert(
     tx: &Transaction,
     actor: &str,
@@ -76,17 +97,25 @@ pub(crate) fn insert(
     parent: Option<i64>,
     after: &[i64],
     routine: Option<i64>,
+    project: Option<&str>,
 ) -> Result<Task> {
+    let project = match (project, parent) {
+        (Some(project), _) => project.to_string(),
+        (None, Some(parent)) => get_in(tx, parent)?.project,
+        (None, None) => crate::project::FAB.to_string(),
+    };
     tx.execute(
-        "INSERT INTO tasks (parent, title, body, routine) VALUES (?1, ?2, ?3, ?4)",
-        params![parent, title, body, routine],
+        "INSERT INTO tasks (parent, title, body, routine, project) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![parent, title, body, routine, project],
     )?;
     let id = tx.last_insert_rowid();
     for &a in after {
         wait::insert_in(tx, id, a)?;
     }
     let task = get_in(tx, id)?;
-    let mut data = json!({"title": title, "body": body, "parent": parent, "after": after});
+    let mut data = json!({
+        "title": title, "body": body, "parent": parent, "after": after, "project": project,
+    });
     if let Some(routine) = routine {
         data["routine"] = json!(routine);
     }
@@ -271,7 +300,8 @@ fn from_row(row: &Row) -> rusqlite::Result<Task> {
         state: row.get(4)?,
         created_at: row.get(5)?,
         routine: row.get(6)?,
-        after: serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default(),
-        waiting: row.get(8)?,
+        project: row.get(7)?,
+        after: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
+        waiting: row.get(9)?,
     })
 }

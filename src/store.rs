@@ -133,6 +133,18 @@ INSERT INTO tasks_new (id, parent, title, body, state, created_at, routine)
 DROP TABLE tasks;
 ALTER TABLE tasks_new RENAME TO tasks;
 "#,
+    r#"
+-- A project: one repository, with its own charter and trust record. The fab is a project, and
+-- each task from before this version is a task of the fab.
+CREATE TABLE projects (
+  name TEXT PRIMARY KEY,
+  -- The repository on GitHub, as owner/name.
+  repository TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+INSERT INTO projects (name, repository) VALUES ('fab', 'hamishmorgan/fab');
+ALTER TABLE tasks ADD COLUMN project TEXT NOT NULL DEFAULT 'fab' REFERENCES projects (name);
+"#,
 ];
 
 /// An open store.
@@ -442,6 +454,37 @@ mod tests {
         );
         assert!(
             conn.execute("UPDATE tasks SET state = 'lost' WHERE id = 1", [])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_store_at_version_6_gets_the_fab_as_the_project_of_each_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let conn = Connection::open(&path).unwrap();
+        for step in &MIGRATIONS[..6] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 6;
+             INSERT INTO tasks (title) VALUES ('One');
+             INSERT INTO tasks (parent, title, state) VALUES (1, 'Two', 'dropped');",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path).unwrap();
+        let projects = crate::project::list(&store).unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].name, "fab");
+        assert_eq!(projects[0].repository, "hamishmorgan/fab");
+        let tasks = crate::task::list(&store, crate::task::States::All).unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert!(tasks.iter().all(|t| t.project == "fab"));
+        // The project of a task must exist.
+        let conn = store.conn();
+        assert!(
+            conn.execute("UPDATE tasks SET project = 'nothing' WHERE id = 1", [])
                 .is_err()
         );
     }

@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use fab::github::GitHub;
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
-use fab::{Store, decision, event, objective, routine, task, tick, wait};
+use fab::{Store, decision, event, objective, project, routine, task, tick, wait};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -38,6 +38,9 @@ impl Command {
             Command::Task(command) => {
                 !matches!(command, TaskCommand::List { .. } | TaskCommand::Show { .. })
             }
+            Command::Project(command) => {
+                !matches!(command, ProjectCommand::List | ProjectCommand::Show { .. })
+            }
             Command::Decision(command) => !matches!(command, DecisionCommand::List { .. }),
             Command::Routine(command) => {
                 !matches!(command, RoutineCommand::List | RoutineCommand::Show { .. })
@@ -57,6 +60,9 @@ enum Command {
     /// Add, list, show, order, edit, finish, and drop tasks.
     #[command(subcommand)]
     Task(TaskCommand),
+    /// Add, list, and show projects: the repositories that the fab works on.
+    #[command(subcommand)]
+    Project(ProjectCommand),
     /// Ask, list, and answer decisions.
     #[command(subcommand)]
     Decision(DecisionCommand),
@@ -127,6 +133,9 @@ enum TaskCommand {
         /// The task that this task is part of.
         #[arg(long)]
         parent: Option<i64>,
+        /// The name of the project of the task. The default is the project of the parent, or the fab.
+        #[arg(long)]
+        project: Option<String>,
         /// The tasks that this task waits for, separated by commas. The tick takes no step for the
         /// task while one of them is open.
         #[arg(long, value_delimiter = ',')]
@@ -170,6 +179,23 @@ enum TaskCommand {
         #[arg(long)]
         body: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ProjectCommand {
+    /// Add a project: one repository, with its own charter and trust record.
+    Add {
+        /// The name of the project, for example site.
+        #[arg(long)]
+        name: String,
+        /// The repository on GitHub, as owner/name.
+        #[arg(long)]
+        repository: String,
+    },
+    /// List the projects, oldest first.
+    List,
+    /// Show a project.
+    Show { name: String },
 }
 
 #[derive(Subcommand)]
@@ -305,10 +331,12 @@ fn run(cli: Cli) -> Result<()> {
                 title,
                 body,
                 parent,
+                project,
                 after,
-            } => print(&task::add(
+            } => print(&task::add_to(
                 &mut store,
                 actor()?,
+                project.as_deref(),
                 &title,
                 &body,
                 parent,
@@ -331,6 +359,13 @@ fn run(cli: Cli) -> Result<()> {
                 title.as_deref(),
                 body.as_deref(),
             )?),
+        },
+        Command::Project(command) => match command {
+            ProjectCommand::Add { name, repository } => {
+                print(&project::add(&mut store, actor()?, &name, &repository)?)
+            }
+            ProjectCommand::List => print(&project::list(&store)?),
+            ProjectCommand::Show { name } => print(&project::show(&store, &name)?),
         },
         Command::Decision(command) => match command {
             DecisionCommand::Ask {
