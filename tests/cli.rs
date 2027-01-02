@@ -441,7 +441,9 @@ fn a_wait_can_be_added_and_removed_on_an_open_task_and_records_events() {
         vec![
             (
                 "task.added",
-                &serde_json::json!({"title": "Two", "body": "", "parent": null, "after": [], "project": "fab"})
+                &serde_json::json!({
+                    "title": "Two", "body": "", "parent": null, "after": [], "project": "fab"
+                })
             ),
             ("task.waited", &serde_json::json!({"after": 1})),
             ("task.unwaited", &serde_json::json!({"after": 1})),

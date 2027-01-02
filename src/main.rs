@@ -133,7 +133,8 @@ enum TaskCommand {
         /// The task that this task is part of.
         #[arg(long)]
         parent: Option<i64>,
-        /// The name of the project of the task. The default is the project of the parent, or the fab.
+        /// The name of the project of the task. The default is the project of the parent, or the
+        /// fab.
         #[arg(long)]
         project: Option<String>,
         /// The tasks that this task waits for, separated by commas. The tick takes no step for the
