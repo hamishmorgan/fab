@@ -72,7 +72,7 @@ note=""
 if ! git fetch -q origin; then
   note="Code could not run \`git fetch origin\`. Fetch, and merge \`origin/$branch\` if it exists."
 elif ! git remote set-head origin --auto > /dev/null 2>&1; then
-  note="Code could not run \`git remote set-head origin --auto\`. Run it, so that \`origin/HEAD\` is the default branch."
+  note="Code could not run \`git remote set-head origin --auto\`. Run it, so that \`origin/HEAD\` is the default branch, and merge \`origin/$branch\` if it exists."
 elif git rev-parse -q --verify "refs/remotes/origin/$branch" > /dev/null \
   && ! git merge -q --no-edit "origin/$branch" > /dev/null 2>&1; then
   git merge --abort 2> /dev/null
