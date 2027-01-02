@@ -1,7 +1,8 @@
 //! The summary of the fab for the owner: what waits for the owner, and what happens now. It reads
 //! the store and the status of the fab, and changes nothing. `fab status` gives it as JSON, and the
 //! overview of the UI shows it first. It does not read the forge: it gives the state of each pull
-//! request that the tick recorded.
+//! request that the tick recorded, so it lists only the pull requests of tasks. It does not list an
+//! open pull request that no task owns, such as a pull request of an overseer.
 
 use crate::gate::Outcome;
 use crate::pr_state::{self, Approval};

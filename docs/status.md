@@ -14,6 +14,7 @@ It gives in `limits` the newest state of each [usage limit](limits.md).
 In `waits`, it gives each thing that only the owner can move, with its reason, what the owner must do in `action`, and the command or the link that does it: a stale loop, a tick that failed, the pause at the usage limit, each open decision, and each pull request of an open task that waits for the approval of the owner on its newest commit.
 In `happening`, it gives the running runs, the pull requests whose checks or review have no result yet in `checking`, the pull requests that the gate merges in `merging`, the number of open tasks that wait for open tasks in `waiting_tasks`, and in `assessments` the open assessment of each objective, or when its schedule fires next.
 The summary gives the state of each pull request that the tick recorded, and does not read GitHub.
+So it lists only the pull requests of tasks: it does not list an open pull request that no task owns, such as a pull request of an overseer to `charter/`.
 
 The overview of [the UI](ui.md) shows the summary first, in the sections "Waits for you" and "Happening now", each with "Nothing." when it is empty.
 Then it shows the status, with a warning for each problem in it.
