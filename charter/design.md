@@ -32,7 +32,7 @@ No agent of the fab changes an objective or writes the store directly. A builder
 - **The command `fab`** controls each part of the store for the owner. Overseer agents use it for each action except an answer to a decision in the store, the drop of a task, and the acceptance of a change, which only the owner gives.
 - **The tick** fires the routines, starts and resumes runs, and takes the next step for each task. Each run takes a slot while it runs, and the number of slots is a setting. The tick stops starting runs on a subscription while the usage limit of that subscription is reached. A loop runs the tick on the host, as a service that starts when the host starts.
 - **The review** runs in CI after the checks, with one reviewer for each lens, a file in `review/lenses/` that names one aspect to check. The review sets a required status.
-- **The gate** merges one change at a time, after the checks pass on its newest commit. It also needs a review of that commit with no blocking findings, or the acceptance of the owner. It sends each change to a protected path to the owner.
+- **The gate** merges one change at a time, after the checks pass on its newest commit. It also needs a review of that commit with no blocking findings, or the acceptance of the owner. It sends each change to a protected path to the owner, and each change to a path at the trust level `overseer` to an overseer or the owner.
 - **The UI** shows each record of the store, down to each event and transcript. For each merged change, it shows its cost in usage, and whether it needed the owner. It takes the same actions as the command `fab`.
 
 ### The owner
