@@ -7,6 +7,10 @@
 //! writable. The mirror is read-only, so that the run can fetch the branch of the task and the newest
 //! default branch. The builder gets no GitHub credentials. The network is open.
 //!
+//! The sandbox has its own process ids. Its first process ends when the script in the sandbox ends,
+//! and when the script outside the sandbox ends, with `--die-with-parent`. The kernel then ends each
+//! other process of the sandbox, so no process of the agent lives on after its run.
+//!
 //! The sandbox also hides the home of the fab, where the store and the runs are. It shows the
 //! [view](crate::view) of the run read-only instead, and the command `fab` of the tick on PATH, set
 //! to read the view and to refuse each change.
@@ -953,6 +957,23 @@ echo '{"type":"result","result":"Looked."}'
             String::from_utf8_lossy(&author.stdout).trim(),
             "a-bot <1+a-bot@users.noreply.github.com>"
         );
+    }
+
+    /// The sandbox has its own process ids, and its first process dies with the run. So no process
+    /// of the agent lives on after the run, to change the output after the tick reads it.
+    #[test]
+    #[ignore]
+    fn no_process_of_the_agent_lives_on_after_its_run() {
+        let late = "#!/usr/bin/env bash\ncat > /dev/null\n\
+                    setsid -f bash -c 'sleep 1; echo late > \"$FAB_OUT/late\"'\n\
+                    echo '{\"type\":\"result\",\"result\":\"Left.\"}'\n";
+        let (_root, sandbox, _seed) = setup(late);
+        let run = run(1);
+        sandbox.start(&run, "an-id", false, "Leave.").unwrap();
+        let (exit, output) = wait(&sandbox, &run);
+        assert_eq!((exit, output.report.as_str()), (Some(0), "Left."));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(!sandbox.layout.out(7, 1).join("late").exists());
     }
 
     #[test]
