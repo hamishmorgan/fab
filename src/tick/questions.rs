@@ -428,11 +428,24 @@ pub(super) fn refused(d: i64, task: i64, run: i64, reason: &str) -> Question {
     )
 }
 
-/// The builder reports that its task needs no change, with the evidence.
-pub(super) fn no_change(d: i64, task: i64, reason: &str, report: &str) -> Question {
+/// The builder reports that its task needs no change, with the evidence. `pr` is the pull request
+/// of the task, if it has one.
+pub(super) fn no_change(
+    d: i64,
+    task: i64,
+    pr: Option<i64>,
+    reason: &str,
+    report: &str,
+) -> Question {
+    let pr = match pr {
+        Some(pr) => format!(
+            " Pull request #{pr} of the task stays open, and the tick merges nothing for the task until you answer."
+        ),
+        None => String::new(),
+    };
     build(
         format!(
-            "The builder of task {task} made no commits, because it found that the task needs no change. Its reason:\n\n{}\n\nIts report:\n\n{}",
+            "The builder of task {task} found that the task needs no change.{pr} Its reason:\n\n{}\n\nIts report:\n\n{}",
             block(reason),
             block(report)
         ),

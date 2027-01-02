@@ -216,7 +216,15 @@ pub fn tick(
     for run in session::open_runs(store)? {
         let result = match runner.state(&run) {
             Ok(RunState::Ended(exit, output)) => {
-                finish(store, forges, runner, &run, exit, *output, settings.now)
+                let (usage, limits) = (output.usage.clone(), output.limits.clone());
+                match finish(store, forges, runner, &run, exit, *output, settings.now) {
+                    // The builder can fix what a check of the tick refused.
+                    Err(err) => match err.downcast_ref::<Refusal>() {
+                        Some(refusal) => refused(store, &run, exit, &usage, &limits, &refusal.0),
+                        None => Err(err),
+                    },
+                    ok => ok,
+                }
             }
             Ok(RunState::Running) => Ok(()),
             Err(err) => Err(err),
@@ -256,33 +264,9 @@ pub fn tick(
 }
 
 /// Records the error of a task. The same error twice in a row goes to the owner, once: the
-/// cause does not go away by itself. A [`Refusal`] of the output of a run is for the builder, not
-/// the owner: the tick ends the run, and resumes the builder with the reason, once for the same
-/// reason.
+/// cause does not go away by itself. A [`Refusal`] does not come here: see [`refused`].
 fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) -> Result<()> {
     let error = format!("{err:#}");
-    if let (Some(run), Some(refusal)) = (run, err.downcast_ref::<Refusal>()) {
-        let reason = refusal.0.clone();
-        let report = format!("The tick refused the output of the run: {reason}");
-        session::end_run(
-            store,
-            ACTOR,
-            run,
-            None,
-            &serde_json::Value::Null,
-            &[],
-            &report,
-        )?;
-        let before = resumed(store, run)?;
-        if before.is_some_and(|e| e.kind == REFUSED && e.data["error"] == reason.as_str()) {
-            decision::ask_with(store, ACTOR, task, |d| {
-                questions::refused(d, task, run.id, &reason)
-            })?;
-            return Ok(());
-        }
-        let data = json!({"run": run.id, "reason": run.reason, "error": reason});
-        return record(store, task, REFUSED, data);
-    }
     let filter = event::Filter {
         subject: Some(task::subject(task)),
         ..Default::default()
@@ -318,6 +302,31 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
         })?;
     }
     Ok(())
+}
+
+/// Ends a run whose output a check of the tick refused, with the exit status, the usage, and the
+/// usage limits of the run, so that its cost counts. Resumes the builder with the reason, once for
+/// the same reason.
+fn refused(
+    store: &mut Store,
+    run: &Run,
+    exit: Option<i64>,
+    usage: &serde_json::Value,
+    limits: &[crate::limits::Limit],
+    reason: &str,
+) -> Result<()> {
+    let task = run.task;
+    let report = format!("The tick refused the output of the run: {reason}");
+    session::end_run(store, ACTOR, run, exit, usage, limits, &report)?;
+    let before = resumed(store, run)?;
+    if before.is_some_and(|e| e.kind == REFUSED && e.data["error"] == reason) {
+        decision::ask_with(store, ACTOR, task, |d| {
+            questions::refused(d, task, run.id, reason)
+        })?;
+        return Ok(());
+    }
+    let data = json!({"run": run.id, "reason": run.reason, "error": reason});
+    record(store, task, REFUSED, data)
 }
 
 /// Takes the next step for one open task that has no run.
@@ -1148,13 +1157,15 @@ fn finish(
             // The assessment is the work of the task. Its tasks are open tasks of their own.
             task::done(store, ACTOR, id)?;
         }
+    } else if let Some(no_change) = &output.no_change {
+        // Only the owner drops a task. A task with a pull request gets the same question, so that
+        // the owner does not guide a builder that found no change to make.
+        let pr = session::get(store, id)?.and_then(|s| s.pr);
+        decision::ask_with(store, ACTOR, id, |d| {
+            questions::no_change(d, id, pr, &no_change.reason, &output.report)
+        })?;
     } else if !has_pr && added.is_empty() {
-        if let Some(no_change) = &output.no_change {
-            // Only the owner drops a task.
-            decision::ask_with(store, ACTOR, id, |d| {
-                questions::no_change(d, id, &no_change.reason, &output.report)
-            })?;
-        } else if resumes(store, run, EMPTY)? {
+        if resumes(store, run, EMPTY)? {
             let before = resumed(store, run)?.and_then(|e| e.data["run"].as_i64());
             decision::ask_with(store, ACTOR, id, |d| {
                 questions::no_commits(d, id, before, run.id, exit, &output.report)

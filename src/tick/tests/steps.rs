@@ -183,3 +183,52 @@ fn the_first_prompt_says_how_to_wait_to_report_no_change_and_to_ask_in_plain_wor
     assert!(RESUME.contains("$FAB_OUT/wait.json"));
     assert!(RESUME.contains("$FAB_OUT/no-change.json"));
 }
+
+#[test]
+fn a_refused_run_keeps_its_usage_and_its_exit_status() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    let mut output = waits_for_a_missing_task();
+    output.usage = json!({"cost_usd": 1.5, "turns": 7});
+    fab.end_with(task, Some("h1"), output, Some(0));
+    fab.tick();
+    let ended = event::list(
+        &fab.store,
+        &event::Filter {
+            subject: Some(task::subject(task)),
+            kind: Some("run.ended".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].data["usage"]["cost_usd"], 1.5);
+    assert_eq!(ended[0].data["exit"], 0, "a refused run is not lost");
+    assert_eq!(session::runs(&fab.store, task).unwrap()[0].exit, Some(0));
+}
+
+#[test]
+fn a_report_of_no_change_on_a_task_with_a_pull_request_asks_to_drop_it() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.checks = Outcome::Failure);
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "the builder gets the failed checks");
+    let output: Output = serde_json::from_str(
+        r#"{"report": "Main fixed it.", "no_change": {"reason": "Commit abc (#46) fixed it."}}"#,
+    )
+    .unwrap();
+    fab.end(task, None, output);
+    fab.tick();
+    fab.tick();
+    let d = question(&fab);
+    assert!(d.question.contains("needs no change"), "{}", d.question);
+    assert!(
+        d.question
+            .contains("Pull request #101 of the task stays open"),
+        "{}",
+        d.question
+    );
+    let drop = drop_task(task, "Commit abc (#46) fixed it.");
+    assert_eq!(d.recommendation.as_deref(), Some(drop.as_str()));
+}
