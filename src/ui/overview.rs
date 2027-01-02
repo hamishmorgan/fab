@@ -1,10 +1,12 @@
 //! The overview: the status of the fab, which says whether the loop runs the tick, the open
 //! decisions, which block work, the running runs, the open tasks as a tree of parents and subtasks,
 //! with the state on GitHub of the pull request of each and what each waiting task waits for, the
-//! objectives that are not retired, the tasks that were done most recently, and the newest events.
+//! objectives that are not retired, the tasks that were done most recently, the newest events,
+//! and, for the owner, the forms that add an objective, add a project, and end the pause at the
+//! usage limit.
 
 use super::html::Html;
-use super::{Ui, objective, parts};
+use super::{Ui, forms, objective, parts};
 use crate::layout::Layout;
 use crate::pr_state;
 use crate::task::{self, Task};
@@ -17,7 +19,7 @@ pub(super) const EVENTS: u32 = 20;
 /// The number of done tasks that the overview shows.
 pub(super) const DONE: u32 = 10;
 
-pub fn page(ui: &Ui, store: &Store) -> Result<String> {
+pub fn page(ui: &Ui, store: &Store, owner: bool) -> Result<String> {
     let mut html = Html::new(&ui.token);
     status(&mut html, store, &ui.layout)?;
     let tasks = task::list(store, task::States::All)?;
@@ -107,7 +109,38 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
         ..Default::default()
     };
     parts::events(&mut html, event::list(store, &newest)?.iter().rev());
+
+    html.raw("<h2>Change the fab</h2>\n");
+    if forms::offer(&mut html, ui, owner) {
+        change(&mut html, ui);
+    }
     Ok(html.page("The fab"))
+}
+
+/// The forms that add an objective, add a project, and end the pause at the usage limit.
+fn change(html: &mut Html, ui: &Ui) {
+    html.raw("<h3>Add an objective</h3>\n");
+    forms::start(html, ui, "/objectives");
+    html.raw(
+        "<p><label>Title <input name=\"title\" size=\"60\" required></label> \
+         <label>Assess every <input name=\"every\" size=\"6\" required placeholder=\"1d\">\
+         </label></p><p><label>Statement: the state that the fab keeps<br>\
+         <textarea name=\"statement\" rows=\"4\" cols=\"80\" required></textarea></label></p>\
+         <p><button>Add</button></p></form>\n",
+    );
+    html.raw("<h3>Add a project</h3>\n");
+    forms::start(html, ui, "/projects");
+    html.raw(
+        "<p><label>Name <input name=\"name\" size=\"20\" required></label> \
+         <label>Repository on GitHub <input name=\"repository\" size=\"40\" required \
+         placeholder=\"owner/name\"></label> <button>Add</button></p></form>\n",
+    );
+    html.raw("<h3>Resume</h3>\n");
+    forms::start(html, ui, "/resume");
+    html.raw(
+        "<p><button>End the pause at the usage limit now</button> A later stop at the usage \
+         limit pauses the tick again.</p></form>\n",
+    );
 }
 
 /// A list of tasks, each with a list of its subtasks.

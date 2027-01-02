@@ -117,7 +117,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
     Ok(Some(html.page(&format!("Task {id}: {}", t.title))))
 }
 
-/// The forms that edit, finish, and drop the open task `t`.
+/// The forms that edit, finish, drop, and change the waits of the open task `t`.
 fn change(html: &mut Html, ui: &Ui, t: &task::Task) {
     html.raw("<h2>Change the task</h2>\n");
     forms::start(html, ui, &format!("/tasks/{}/edit", t.id));
@@ -132,6 +132,16 @@ fn change(html: &mut Html, ui: &Ui, t: &task::Task) {
     html.raw(
         "<p><label>Reason <input name=\"reason\" size=\"80\" required></label> \
          <button>Drop: nobody needs its work</button></p></form>\n",
+    );
+    forms::start(html, ui, &format!("/tasks/{}/wait", t.id));
+    html.raw(
+        "<p><label>Wait for <input name=\"after\" size=\"20\" required placeholder=\"6, 7\">\
+         </label> <button>Wait</button></p></form>\n",
+    );
+    forms::start(html, ui, &format!("/tasks/{}/unwait", t.id));
+    html.raw(
+        "<p><label>Wait no longer for <input name=\"after\" size=\"20\" required \
+         placeholder=\"6, 7\"></label> <button>End the waits</button></p></form>\n",
     );
 }
 
