@@ -138,8 +138,8 @@ ALTER TABLE tasks_new RENAME TO tasks;
 -- each task from before this version is a task of the fab.
 CREATE TABLE projects (
   name TEXT PRIMARY KEY,
-  -- The repository on GitHub, as owner/name.
-  repository TEXT NOT NULL UNIQUE,
+  -- The repository on GitHub, as owner/name. GitHub ignores the case of both parts.
+  repository TEXT NOT NULL UNIQUE COLLATE NOCASE,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 INSERT INTO projects (name, repository) VALUES ('fab', 'hamishmorgan/fab');

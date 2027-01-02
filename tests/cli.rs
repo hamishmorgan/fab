@@ -637,6 +637,8 @@ fn a_project_needs_a_new_name_and_a_new_repository_as_owner_and_name() {
     };
     assert!(add("fab", "owner/other").contains("exists"));
     assert!(add("other", "hamishmorgan/fab").contains("has a project"));
+    // GitHub ignores the case of an owner and of a name.
+    assert!(add("other", "HamishMorgan/FAB").contains("has a project"));
     for repository in ["site", "owner/", "/site", "a/b/c", "owner/si te"] {
         let err = add("site", repository);
         assert!(err.contains("owner/name"), "{repository}: {err}");
