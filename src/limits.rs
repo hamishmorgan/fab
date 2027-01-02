@@ -74,16 +74,25 @@ fn limits(windows: &Value) -> Vec<Limit> {
 /// same time, the one with the larger utilization, because the utilization of a limit only grows
 /// until it resets.
 pub fn newest(store: &Store) -> Result<Vec<Reading>> {
-    let ended = event::list(
+    Ok(newest_of(&ended(store)?))
+}
+
+/// The events `run.ended` of the [`RUNS`] newest ended runs, oldest first.
+pub fn ended(store: &Store) -> Result<Vec<event::Event>> {
+    event::list(
         store,
         &event::Filter {
             kind: Some("run.ended".into()),
             limit: Some(RUNS),
             ..Default::default()
         },
-    )?;
+    )
+}
+
+/// The newest state of each limit in the events `run.ended` of `ended`, as [`newest`] says.
+pub fn newest_of(ended: &[event::Event]) -> Vec<Reading> {
     let mut newest: Vec<Reading> = Vec::new();
-    for e in &ended {
+    for e in ended {
         let limits: Vec<Limit> =
             serde_json::from_value(e.data["limits"].clone()).unwrap_or_default();
         for limit in limits {
@@ -104,7 +113,7 @@ pub fn newest(store: &Store) -> Result<Vec<Reading>> {
         }
     }
     newest.sort_by(|a, b| a.limit.window.cmp(&b.limit.window));
-    Ok(newest)
+    newest
 }
 
 #[cfg(test)]

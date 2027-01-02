@@ -6,13 +6,35 @@ use crate::limits::Limit;
 #[test]
 fn the_overview_has_the_newest_state_of_each_usage_limit() {
     let mut f = fixture();
-    let page = f.page("/");
-    let limits = at(&page, "<h2>Usage limits</h2>");
-    assert!(
-        page[limits..].starts_with("<h2>Usage limits</h2>\n<p>Unknown."),
-        "{page}"
-    );
+    // The text names the number of the ended runs that the overview read.
+    let unknown = |f: &Fixture, text: &str| {
+        let page = f.page("/");
+        let limits = at(&page, "<h2>Usage limits</h2>");
+        let want = format!("<h2>Usage limits</h2>\n<p>Unknown. {text}</p>");
+        assert!(page[limits..].starts_with(&want), "{page}");
+    };
+    unknown(&f, "No run has ended.");
     let task = f.task("One", "", None);
+    let end_without_limits = |f: &mut Fixture| {
+        let run = session::start_run(&mut f.store, "fab", task, "start").unwrap();
+        session::end_run(
+            &mut f.store,
+            "fab",
+            &run,
+            Some(0),
+            &serde_json::Value::Null,
+            &[],
+            "",
+        )
+        .unwrap();
+    };
+    end_without_limits(&mut f);
+    unknown(&f, "The run that ended last recorded no usage limits.");
+    end_without_limits(&mut f);
+    unknown(
+        &f,
+        "None of the 2 runs that ended last recorded the usage limits.",
+    );
     let run = session::start_run(&mut f.store, "fab", task, "start").unwrap();
     let limit = |window: &str, utilization: f64, resets_at: u64, status: &str| Limit {
         window: window.into(),
