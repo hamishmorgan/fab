@@ -554,6 +554,7 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
             .rfind(|info| info["status"] == "rejected")
             .and_then(|info| info["resetsAt"].as_f64())
             .map(|t| t as u64);
+        output.limits = crate::limits::from_transcript(&lines);
         let result = lines.iter().rfind(|v| v["type"] == "result");
         if let Some(result) = result {
             output.report = result["result"].as_str().unwrap_or_default().to_string();
@@ -832,6 +833,12 @@ mod tests {
         std::fs::write(dir.path().join("transcript.jsonl"), transcript.join("\n")).unwrap();
         let output = output(dir.path(), &out, "TOKEN-VALUE", Some(1));
         assert_eq!(output.resets_at, Some(1798718400));
+        // The events have no windows, so they give no state of the limits.
+        assert_eq!(output.limits, []);
+        let windows = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.4,"resetsAt":1798718400,"status":"allowed"}}}}"#;
+        std::fs::write(dir.path().join("transcript.jsonl"), windows).unwrap();
+        let output = super::output(dir.path(), &out, "TOKEN-VALUE", Some(0));
+        assert_eq!(output.limits[0].utilization, 0.4);
     }
 
     #[test]
