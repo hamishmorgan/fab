@@ -51,8 +51,7 @@ const COLUMNS: &str = "id, parent, title, body, state, created_at, routine, proj
      state = 'open' AND EXISTS (SELECT 1 FROM waits JOIN tasks AS t ON t.id = waits.after
        WHERE waits.task = tasks.id AND t.state = 'open')";
 
-/// Adds an open task that waits for the tasks in `after`, in the project of its parent, or in the
-/// fab.
+/// Adds an open task that waits for the tasks in `after`, with no project: see [`add_to`].
 pub fn add(
     store: &mut Store,
     actor: &str,
@@ -87,7 +86,7 @@ pub fn add_to(
 }
 
 /// Adds an open task that waits for the tasks in `after`, in a transaction. A task from a routine
-/// gives the routine. With no project, the task is in the project of its parent, or in the fab.
+/// gives the routine. The project is as in [`add_to`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert(
     tx: &Transaction,

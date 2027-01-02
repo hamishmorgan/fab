@@ -16,7 +16,7 @@ The [charter](charter/README.md) says what good looks like. It is the source of 
 
 A project is one repository, with its own charter and trust record. Each task has a project. The fab is the project `fab`, with the repository `hamishmorgan/fab`: the store makes it, and gives it each task from before projects. A task that names no project is in the project of its parent, or in the fab. The tick works only on the repository that `--repo` gives it, whatever the project of a task is.
 
-A project has a name and a repository on GitHub, as `owner/name`. Each name and each repository has one project. The owner and overseers add projects with the command `fab`, and each addition records the event `project.added`.
+A project has a name and a repository on GitHub, as `owner/name`. Each name and each repository has one project. Adding a project records the event `project.added`.
 
 ```sh
 fab project add --name site --repository owner/site

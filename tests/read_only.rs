@@ -40,6 +40,8 @@ fn a_read_only_fab_reads_the_store() {
         &["decision", "list", "--all"],
         &["routine", "list"],
         &["objective", "list"],
+        &["project", "list"],
+        &["project", "show", "fab"],
         &["events"],
     ] {
         let (ok, out, err) = fab(home.path(), true, args);
@@ -86,6 +88,14 @@ fn a_read_only_fab_refuses_each_change_and_says_how_a_builder_adds_work() {
             "1d",
         ],
         &["objective", "retire", "1"],
+        &[
+            "project",
+            "add",
+            "--name",
+            "site",
+            "--repository",
+            "owner/site",
+        ],
         &["tick", "--repo", "owner/name"],
     ] {
         let (ok, out, err) = fab(home.path(), true, args);
