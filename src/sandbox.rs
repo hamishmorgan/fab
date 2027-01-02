@@ -2,7 +2,8 @@
 //! on after the tick ends.
 //!
 //! The sandbox makes the host read-only. `/tmp`, `/home`, `/root`, `/run/user`, and the home of the
-//! user of the tick, where keys, tokens, and agent sockets are, are empty and private. Of the host,
+//! user of the tick, where keys, tokens, and agent sockets are, are private and empty, except for
+//! the command `fab` at `/run/user/fab/bin`. Of the host,
 //! only the clone of the task, the home of the agent, and the output directory of the run are
 //! writable. The clone is of the mirror of the repository of the project of the task. The mirror is
 //! read-only, so that the run can fetch the branch of the task and the newest default branch. The
@@ -36,8 +37,8 @@ use std::process::Command;
 
 /// The directory of the command `fab` in the sandbox, which is on PATH. It is outside the homes,
 /// because bubblewrap makes each directory of the path of a bind, and the directories of the real
-/// path, in the home of the user, would show that home. `/run/user` is empty in the sandbox, so
-/// bubblewrap can make the directory.
+/// path, in the home of the user, would show that home. The sandbox mounts an empty tmpfs on
+/// `/run/user`, so bubblewrap can make the directory.
 const FAB_BIN: &str = "/run/user/fab/bin";
 
 /// The author of the commits of a builder: the GitHub account that the tick pushes as.
@@ -1101,7 +1102,7 @@ echo '{"type":"result","result":"Looked."}'
         let path = root.path().join("agent/bin/claude");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         // A copy of the command fab in the temporary directory, which the sandbox hides, as the
-        // home of the user hides the command fab of the tick.
+        // sandbox hides the home of the user, where the command fab of the tick is.
         let fab = root.path().join("fab-bin/fab");
         std::fs::create_dir_all(fab.parent().unwrap()).unwrap();
         std::fs::copy(self::fab(), &fab).unwrap();
