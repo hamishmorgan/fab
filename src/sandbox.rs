@@ -60,11 +60,11 @@ pub struct Sandbox {
 }
 
 /// The script that runs in the sandbox: a merge of the branch of the task from the mirror, the
-/// agent, and then a bundle of the commits that the default branch of the mirror, `origin/HEAD`, does
-/// not have, which the tick reads as data. Code can add commits
-/// to the branch on the forge, for example to update it from the default branch. If the merge
-/// fails, the prompt says so. Its arguments: the time limit, the agent, the model, the session
-/// flag, the session id, the prompt file, and the output directory.
+/// agent, and then a bundle of the commits that the default branch of the mirror, `origin/HEAD`,
+/// does not have, which the tick reads as data. Code can add commits to the branch on the forge,
+/// for example to update it from the default branch. If the merge fails, the prompt says so. Its
+/// arguments: the time limit, the agent, the model, the session flag, the session id, the prompt
+/// file, and the output directory.
 const INNER: &str = r#"
 branch=$(git branch --show-current)
 note=""
