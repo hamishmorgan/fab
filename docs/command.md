@@ -19,7 +19,7 @@ The command `fab` reads each record that the UI shows.
 These commands only read, so they work in a read-only fab too:
 
 ```sh
-fab task show 1              # the task, its decisions, its session, its runs, the state of its pull request, and its acceptance
+fab task show 1              # the task, its decisions, its session, its runs, the state and the review of its pull request, and its acceptance
 fab run list --task 1        # the runs, oldest first: all runs, or the runs of one task
 fab run show 3 --prompt --transcript   # the reason, the times, the exit status, the usage, the report, and the files
 fab decision show 2          # the decision, who asked it, who answered it, and the run before it

@@ -35,7 +35,8 @@ pub struct Task {
     pub actor: Option<String>,
 }
 
-/// A task, the decisions that it asked for, its session, its runs, and the state of its pull request.
+/// A task, the decisions that it asked for, its session, its runs, and the state and the review of
+/// its pull request.
 #[derive(Debug, Serialize)]
 pub struct Details {
     pub task: Task,
@@ -48,6 +49,9 @@ pub struct Details {
     pub pull_request: Option<crate::pr_state::State>,
     /// The newest change of the task that the owner accepted with blocking findings.
     pub accepted: Option<crate::acceptance::Acceptance>,
+    /// The findings of the newest review of the pull request of the task, if the tick recorded
+    /// them. The events `review.findings` give the findings of each review.
+    pub review: Option<crate::findings::Review>,
 }
 
 /// Which tasks to list.
@@ -297,7 +301,8 @@ fn state(states: States) -> Option<&'static str> {
     }
 }
 
-/// Shows a task, its decisions, its session, its runs, and the state of its pull request.
+/// Shows a task, its decisions, its session, its runs, and the state and the review of its pull
+/// request.
 pub fn show(store: &Store, id: i64) -> Result<Details> {
     Ok(Details {
         task: get_in(store.conn(), id)?,
@@ -306,6 +311,7 @@ pub fn show(store: &Store, id: i64) -> Result<Details> {
         runs: session::runs(store, id)?,
         pull_request: crate::pr_state::current(store, id)?,
         accepted: crate::acceptance::of(store, id)?,
+        review: crate::findings::current(store, id)?,
     })
 }
 
