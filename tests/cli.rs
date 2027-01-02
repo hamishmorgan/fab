@@ -841,3 +841,41 @@ fn the_status_and_its_file_have_no_token_from_the_error_of_a_tick() {
     assert!(error.contains("--repo is someone/"), "{error}");
     assert!(!status.to_string().contains("TOKEN-VALUE"), "{status}");
 }
+
+#[test]
+fn show_and_list_give_the_role_and_the_actor_of_each_task() {
+    let fab = Fab::new();
+    let added = fab.ok(&["task", "add", "--title", "Build"]);
+    assert_eq!(added["role"], "builder");
+    assert_eq!(added["actor"], "tester");
+    fab.ok(&[
+        "objective",
+        "add",
+        "--title",
+        "Tested",
+        "--statement",
+        "Each command of fab has a test that runs it.",
+        "--every",
+        "1d",
+    ]);
+    // The tick adds an assessment from the routine of the objective, but it needs GitHub, so the
+    // test adds the task of the routine to the store as the tick does.
+    let conn = rusqlite::Connection::open(fab.store()).unwrap();
+    conn.execute_batch(
+        "INSERT INTO tasks (title, body, routine, project) VALUES ('Assess', '', 1, 'fab');
+         INSERT INTO events (actor, kind, subject) VALUES ('routine/1', 'task.added', 'task/2');",
+    )
+    .unwrap();
+    let shown = fab.ok(&["task", "show", "1"]);
+    assert_eq!(shown["task"]["role"], "builder");
+    assert_eq!(shown["task"]["actor"], "tester");
+    let shown = fab.ok(&["task", "show", "2"]);
+    assert_eq!(shown["task"]["role"], "assessor");
+    assert_eq!(shown["task"]["actor"], "routine/1");
+    let list = fab.ok(&["task", "list"]);
+    let list = list.as_array().unwrap();
+    assert_eq!(list[0]["role"], "builder");
+    assert_eq!(list[0]["actor"], "tester");
+    assert_eq!(list[1]["role"], "assessor");
+    assert_eq!(list[1]["actor"], "routine/1");
+}

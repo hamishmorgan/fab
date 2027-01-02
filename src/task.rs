@@ -27,6 +27,12 @@ pub struct Task {
     pub after: Vec<i64>,
     /// The task is open, and waits for a task that is open. The tick takes no step for it.
     pub waiting: bool,
+    /// The role of the agent of the task: `assessor` for a task from a routine of an objective, as
+    /// the tick reads it, and `builder` for the others.
+    pub role: String,
+    /// The actor of the `task.added` event of the task, who added it. None if the store has no
+    /// such event.
+    pub actor: Option<String>,
 }
 
 /// A task, the decisions that it asked for, its session, its runs, and the state of its pull request.
@@ -51,51 +57,17 @@ pub enum States {
     All,
 }
 
-/// The columns of a task, from the table `tasks`, and its waits.
+/// The columns of a task, from the table `tasks`, its waits, its role, and its actor.
 const COLUMNS: &str = "id, parent, title, body, state, created_at, routine, project,
      (SELECT json_group_array(after) FROM
        (SELECT after FROM waits WHERE waits.task = tasks.id ORDER BY after)),
      state = 'open' AND EXISTS (SELECT 1 FROM waits JOIN tasks AS t ON t.id = waits.after
-       WHERE waits.task = tasks.id AND t.state = 'open')";
-
-/// The role and the actor of a task, which the store gives: the role is `assessor` for a task
-/// from a routine of an objective, as the tick reads it, and `builder` for the others. The actor
-/// is of the `task.added` event of the task.
-const ORIGIN: &str = "CASE WHEN EXISTS (SELECT 1 FROM routines
+       WHERE waits.task = tasks.id AND t.state = 'open'),
+     CASE WHEN EXISTS (SELECT 1 FROM routines
        WHERE routines.id = tasks.routine AND routines.objective IS NOT NULL)
-       THEN 'assessor' ELSE 'builder' END AS role,
+       THEN 'assessor' ELSE 'builder' END,
      (SELECT actor FROM events WHERE subject = 'task/' || tasks.id AND kind = 'task.added'
-       ORDER BY id LIMIT 1) AS actor";
-
-/// The role of the agent of a task, and the actor who added the task.
-#[derive(Debug)]
-pub struct Origin {
-    /// `builder` or `assessor`.
-    pub role: String,
-    /// None if the store has no `task.added` event of the task.
-    pub actor: Option<String>,
-}
-
-impl Origin {
-    fn from_row(row: &Row) -> rusqlite::Result<Origin> {
-        Ok(Origin {
-            role: row.get("role")?,
-            actor: row.get("actor")?,
-        })
-    }
-}
-
-/// The role and the actor of task `id`, or none if the task does not exist.
-pub fn origin(store: &Store, id: i64) -> Result<Option<Origin>> {
-    Ok(store
-        .conn()
-        .query_row(
-            &format!("SELECT {ORIGIN} FROM tasks WHERE id = ?1"),
-            [id],
-            Origin::from_row,
-        )
-        .optional()?)
-}
+       ORDER BY id LIMIT 1)";
 
 /// Adds an open task that waits for the tasks in `after`, in the project of its parent, or in the
 /// fab: see [`add_to`].
@@ -158,15 +130,15 @@ pub(crate) fn insert(
     for &a in after {
         wait::insert_in(tx, id, a)?;
     }
-    let task = get_in(tx, id)?;
     let mut data = json!({
         "title": title, "body": body, "parent": parent, "after": after, "project": project,
     });
     if let Some(routine) = routine {
         data["routine"] = json!(routine);
     }
-    event::record(tx, actor, "task.added", &subject(task.id), &data)?;
-    Ok(task)
+    event::record(tx, actor, "task.added", &subject(id), &data)?;
+    // After the event, which gives the actor of the task.
+    get_in(tx, id)
 }
 
 /// Marks an open task as done: its work happened.
@@ -263,12 +235,10 @@ pub fn list(store: &Store, states: States) -> Result<Vec<Task>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// A task in a list of tasks: the task, its role and actor, when it was done, and its pull request.
+/// A task in a list of tasks: the task, when it was done, and its pull request.
 #[derive(Debug)]
 pub struct Summary {
     pub task: Task,
-    /// The role of the task, and who added it.
-    pub origin: Origin,
     /// The time of the `task.done` event.
     pub done_at: Option<String>,
     /// The newest pull request of the task: of its session, or of its newest `pr.` event.
@@ -288,7 +258,7 @@ pub fn summaries(
     // The tick records `pr.` events about a pull request, and `session.pr_forgotten` when the
     // pull request closed without a merge.
     let mut stmt = store.conn().prepare(&format!(
-        "SELECT {COLUMNS}, {ORIGIN},
+        "SELECT {COLUMNS},
            (SELECT at FROM events WHERE subject = 'task/' || tasks.id AND kind = 'task.done'
             ORDER BY id DESC LIMIT 1) AS done_at,
            coalesce((SELECT pr FROM sessions WHERE task = tasks.id),
@@ -303,7 +273,6 @@ pub fn summaries(
         let kind: Option<String> = row.get("pr_kind")?;
         Ok(Summary {
             task: from_row(row)?,
-            origin: Origin::from_row(row)?,
             done_at: row.get("done_at")?,
             pr: row.get("pr")?,
             pr_state: kind.map(|kind| match kind.as_str() {
@@ -363,6 +332,8 @@ fn from_row(row: &Row) -> rusqlite::Result<Task> {
         project: row.get(7)?,
         after: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
         waiting: row.get(9)?,
+        role: row.get(10)?,
+        actor: row.get(11)?,
     })
 }
 
