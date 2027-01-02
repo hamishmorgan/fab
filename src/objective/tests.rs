@@ -3,6 +3,7 @@
 use super::*;
 
 const T: u64 = 1_800_000_000;
+const DAY: u64 = 86400;
 
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -12,16 +13,9 @@ fn store() -> (tempfile::TempDir, Store) {
 
 /// Adds an objective that a daily routine assesses.
 fn daily(store: &mut Store) -> i64 {
-    let every = Trigger::Every(86400);
-    add(
-        store,
-        "owner",
-        "Tested",
-        "Each command has a test.",
-        &[every],
-    )
-    .unwrap()
-    .id
+    add(store, "owner", "Tested", "Each command has a test.", DAY)
+        .unwrap()
+        .id
 }
 
 /// Fires the routines, and gives the task of the assessment.
@@ -64,18 +58,6 @@ fn a_new_objective_is_unknown_and_has_a_routine_that_assesses_it() {
     assert!(task.body.contains("Each command has a test."));
     assert!(task.body.contains("$FAB_OUT/assessment.json"));
     assert_eq!(of_task(&store, task.id).unwrap(), Some(id));
-}
-
-#[test]
-fn an_objective_needs_a_trigger_and_can_have_several() {
-    let (_dir, mut store) = store();
-    assert!(add(&mut store, "owner", "None", "A state.", &[]).is_err());
-    let triggers = [Trigger::Every(86400), Trigger::Event("pr.merged".into())];
-    let id = add(&mut store, "owner", "Both", "A state.", &triggers)
-        .unwrap()
-        .id;
-    assert_eq!(show(&store, id).unwrap().routines.len(), 2);
-    assert_eq!(list(&store).unwrap().len(), 1);
 }
 
 #[test]

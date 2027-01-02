@@ -483,8 +483,6 @@ fn an_objective_can_be_added_listed_shown_and_retired() {
         "Each command of fab has a test that runs it.",
         "--every",
         "1d",
-        "--event",
-        "pr.merged",
     ]);
     assert_eq!(added["state"], "unknown");
     fab.fails(&[
@@ -495,13 +493,25 @@ fn an_objective_can_be_added_listed_shown_and_retired() {
         "--statement",
         "A state.",
     ]);
+    let err = fab.fails(&[
+        "objective",
+        "add",
+        "--title",
+        "Merged",
+        "--statement",
+        "A state.",
+        "--every",
+        "1d",
+        "--event",
+        "pr.merged",
+    ]);
+    assert!(err.contains("--event"), "{err}");
     assert_eq!(ids(&fab.ok(&["objective", "list"])), vec![1]);
     let shown = fab.ok(&["objective", "show", "1"]);
     assert_eq!(shown["objective"]["title"], "Tested");
     let routines = shown["routines"].as_array().unwrap();
-    assert_eq!(routines.len(), 2);
+    assert_eq!(routines.len(), 1);
     assert_eq!(routines[0]["every"], 86400);
-    assert_eq!(routines[1]["event"], "pr.merged");
     assert_eq!(shown["assessments"], serde_json::json!([]));
     let retired = fab.ok(&["objective", "retire", "1"]);
     assert!(retired["retired_at"].is_string());

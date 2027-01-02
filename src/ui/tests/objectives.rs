@@ -7,8 +7,7 @@ use crate::tick::NewTask;
 impl Fixture {
     /// Adds an objective that a daily routine assesses.
     pub(super) fn objective(&mut self, title: &str, statement: &str) -> i64 {
-        let every = routine::Trigger::Every(86400);
-        objective::add(&mut self.store, "tester", title, statement, &[every])
+        objective::add(&mut self.store, "tester", title, statement, 86400)
             .unwrap()
             .id
     }

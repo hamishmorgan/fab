@@ -53,17 +53,14 @@ pub struct Details {
 
 const COLUMNS: &str = "id, title, statement, met, reasons, assessed_at, retired_at, created_at";
 
-/// Adds an objective, and a routine for each trigger, whose tasks assess it.
+/// Adds an objective, and a routine that assesses it every `every` seconds.
 pub fn add(
     store: &mut Store,
     actor: &str,
     title: &str,
     statement: &str,
-    triggers: &[Trigger],
+    every: u64,
 ) -> Result<Objective> {
-    if triggers.is_empty() {
-        bail!("an objective needs a trigger for its assessment");
-    }
     store.change(|tx| {
         tx.execute(
             "INSERT INTO objectives (title, statement) VALUES (?1, ?2)",
@@ -72,12 +69,11 @@ pub fn add(
         let id = tx.last_insert_rowid();
         let data = json!({"title": title, "statement": statement});
         event::record(tx, actor, "objective.added", &subject(id), &data)?;
-        // An objective has no command that changes its statement, so its routines keep a copy.
+        // An objective has no command that changes its statement, so its routine keeps a copy.
         let task_title = format!("Assess objective {id}: {title}");
         let body = assessment_body(id, statement);
-        for trigger in triggers {
-            routine::insert(tx, actor, &task_title, &body, trigger, Some(id))?;
-        }
+        let every = Trigger::Every(every);
+        routine::insert(tx, actor, &task_title, &body, &every, Some(id))?;
         get_in(tx, id)
     })
 }
