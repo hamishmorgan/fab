@@ -46,6 +46,8 @@ pub struct Details {
     pub runs: Vec<Run>,
     /// The newest state of the pull request of the task, if the tick read it.
     pub pull_request: Option<crate::pr_state::State>,
+    /// The newest change of the task that the owner accepted with blocking findings.
+    pub accepted: Option<crate::acceptance::Acceptance>,
 }
 
 /// Which tasks to list.
@@ -303,6 +305,7 @@ pub fn show(store: &Store, id: i64) -> Result<Details> {
         session: session::get(store, id)?,
         runs: session::runs(store, id)?,
         pull_request: crate::pr_state::current(store, id)?,
+        accepted: crate::acceptance::of(store, id)?,
     })
 }
 
