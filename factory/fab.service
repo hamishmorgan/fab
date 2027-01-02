@@ -1,4 +1,3 @@
-# The loop of the fab, as a systemd user service. See README.md.
 [Unit]
 Description=The loop of the fab
 

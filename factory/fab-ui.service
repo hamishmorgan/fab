@@ -1,4 +1,3 @@
-# The UI of the fab, as a systemd user service. See README.md.
 [Unit]
 Description=The UI of the fab
 
