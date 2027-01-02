@@ -26,8 +26,8 @@ struct FakeForge {
     break_pull_request: std::cell::Cell<bool>,
     /// GitHub refuses each review request, as for a pull request of the owner.
     refuse_reviews: std::cell::Cell<bool>,
-    /// Each update fails with a conflict.
-    update_conflicts: std::cell::Cell<bool>,
+    /// The answer of each update that the forge refuses without an error.
+    refuse_updates: std::cell::Cell<Option<Update>>,
     /// The heads whose review ran again.
     reruns: RefCell<Vec<String>>,
 }
@@ -64,8 +64,8 @@ impl Forge for FakeForge {
         Ok(())
     }
     fn update(&self, number: i64) -> Result<Update> {
-        if self.update_conflicts.get() {
-            return Ok(Update::Conflict);
+        if let Some(refusal) = self.refuse_updates.get() {
+            return Ok(refusal);
         }
         self.updated.borrow_mut().push(number);
         Ok(Update::Done)
@@ -703,7 +703,7 @@ fn a_change_behind_the_default_branch_is_updated() {
 fn an_update_that_conflicts_resumes_the_builder_with_the_conflict() {
     let mut fab = Fab::new();
     let task = fab.with_pr(|pr| pr.behind = true);
-    fab.forge.update_conflicts.set(true);
+    fab.forge.refuse_updates.set(Some(Update::Conflict));
     fab.tick();
     assert_eq!(fab.starts(), 2);
     assert!(fab.last_prompt().contains("feedback for #101: FixConflict"));
@@ -1432,4 +1432,24 @@ fn the_owner_ends_the_pause_at_the_usage_limit_and_a_later_stop_pauses_again() {
     fab.add("Three");
     fab.tick();
     assert_eq!(fab.starts(), 4);
+}
+
+#[test]
+fn an_update_that_is_not_needed_waits_and_records_no_update() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.behind = true);
+    fab.forge.refuse_updates.set(Some(Update::NotNeeded));
+    fab.tick();
+    let events = crate::event::list(
+        &fab.store,
+        &crate::event::Filter {
+            subject: Some(task::subject(task)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(events.iter().all(|e| e.kind != "pr.updated"));
+    assert_eq!(fab.failures(), 0);
+    assert!(fab.open_decisions().is_empty());
+    assert!(fab.forge.merged.borrow().is_empty());
 }
