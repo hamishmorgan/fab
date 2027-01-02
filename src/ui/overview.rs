@@ -22,7 +22,15 @@ pub(super) const DONE: u32 = 10;
 pub fn page(ui: &Ui, store: &Store, owner: bool) -> Result<String> {
     let mut html = Html::new(&ui.token);
     let status = status::get(store, &ui.layout, crate::now());
-    summary::show(&mut html, &crate::summary::get(store, status.as_ref())?);
+    let repositories: Vec<String> = crate::project::list(store)?
+        .into_iter()
+        .map(|p| p.repository)
+        .collect();
+    summary::show(
+        &mut html,
+        &crate::summary::get(store, status.as_ref())?,
+        &repositories,
+    );
     show_status(&mut html, status);
     let tasks = task::list(store, task::States::All)?;
     let title = |id: i64| {

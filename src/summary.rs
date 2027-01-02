@@ -1,8 +1,7 @@
 //! The summary of the fab for the owner: what waits for the owner, and what happens now. It reads
 //! the store and the status of the fab, and changes nothing. `fab status` gives it as JSON, and the
 //! overview of the UI shows it first. It does not read the forge: it gives the state of each pull
-//! request that the tick recorded, so it lists only the pull requests of tasks. It does not list an
-//! open pull request that no task owns, such as a pull request of an overseer.
+//! request that the tick recorded.
 
 use crate::gate::Outcome;
 use crate::pr_state::{self, Approval};
@@ -14,7 +13,8 @@ use serde::Serialize;
 /// What waits for the owner, and what happens now.
 #[derive(Debug, Serialize)]
 pub struct Summary {
-    /// Each thing that only the owner can move.
+    /// The things that wait for the owner: the loop, the open decisions, and the pull requests of
+    /// tasks that wait for the approval of the owner.
     pub waits: Vec<Wait>,
     pub happening: Happening,
 }

@@ -153,3 +153,22 @@ fn the_summary_shows_the_runs_the_pull_requests_the_waiting_tasks_and_the_assess
     at(now, "Objective 1: Tested commands");
     at(now, "the next tick");
 }
+
+#[test]
+fn the_waits_link_to_the_open_pull_requests_of_each_project_that_no_task_owns() {
+    let mut f = fixture();
+    status::ticked(&f.ui.layout, crate::now(), None).unwrap();
+    crate::project::add(&mut f.store, "tester", "site", "owner/site").unwrap();
+    let page = f.page("/");
+    let waits = waits(&page);
+    at(waits, "Nothing.");
+    let note = at(waits, "no task owns");
+    at(
+        &waits[note..],
+        "href=\"https://github.com/hamishmorgan/fab/pulls\"",
+    );
+    at(
+        &waits[note..],
+        "href=\"https://github.com/owner/site/pulls\"",
+    );
+}

@@ -5,7 +5,9 @@ use super::html::Html;
 use super::parts;
 use crate::summary::{PullRequest, Summary};
 
-pub fn show(html: &mut Html, summary: &Summary) {
+/// Shows `summary`, with a link to the open pull requests on GitHub of each repository in
+/// `repositories`, because the summary lists only the pull requests of tasks.
+pub fn show(html: &mut Html, summary: &Summary, repositories: &[String]) {
     html.raw("<h2>Waits for you</h2>\n");
     if summary.waits.is_empty() {
         html.raw("<p>Nothing.</p>\n");
@@ -25,6 +27,14 @@ pub fn show(html: &mut Html, summary: &Summary) {
         }
         html.raw("</ul>\n");
     }
+    html.raw("<p>This list has only the pull requests of tasks. The open pull requests that no task owns, such as a pull request of an overseer, are on GitHub:");
+    for repository in repositories {
+        html.raw(" ").link(
+            &format!("https://github.com/{repository}/pulls"),
+            repository,
+        );
+    }
+    html.raw(".</p>\n");
 
     html.raw("<h2>Happening now</h2>\n");
     let h = &summary.happening;
