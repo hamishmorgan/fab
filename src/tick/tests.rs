@@ -1402,6 +1402,15 @@ fn the_role_picks_the_prompt_and_forbids_the_commits_of_an_assessor() {
 }
 
 #[test]
+fn the_first_prompt_names_the_role_of_the_task() {
+    let mut fab = Fab::new();
+    assessing(&mut fab);
+    let prompt = fab.last_prompt();
+    assert!(prompt.contains("You are the assessor of a task of the fab"));
+    assert!(!prompt.contains("You are the builder"));
+}
+
+#[test]
 fn a_role_of_assessor_without_a_routine_of_the_objective_records_no_assessment() {
     let mut fab = Fab::new();
     let (id, _) = assessing(&mut fab);

@@ -565,7 +565,7 @@ To add tasks for other work that you find, write a JSON array of objects with \"
 the file $FAB_OUT/tasks.json.",
     };
     Ok(format!(
-        "You are the builder of a task of the fab: a software factory that improves its own code. This \
+        "You are the {} of a task of the fab: a software factory that improves its own code. This \
 checkout is the repository of the fab, on the branch of your task. Read AGENTS.md first, and obey it.
 
 {work} To make a task wait, so that no builder starts it until the tasks that it waits for are done, \
@@ -592,7 +592,7 @@ Your final message is your report. Say what you did, what remains, and what you 
 
 {}
 ",
-        task.id, task.title, task.body
+        task.role, task.id, task.title, task.body
     ))
 }
 
