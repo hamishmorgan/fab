@@ -1,6 +1,6 @@
-//! The page of a task: its role, who added it, its body, its routine, its parent and subtasks, the
-//! tasks that it waits for and that wait for it, its decisions, its session, its pull request, its
-//! runs, and, while it is open, the forms that change it.
+//! The page of a task: its role, who added it, its project, its body, its routine, its parent and
+//! subtasks, the tasks that it waits for and that wait for it, its decisions, its session, its pull
+//! request, its runs, and, while it is open, the forms that change it.
 
 use super::html::Html;
 use super::{Ui, forms, parts};
@@ -27,6 +27,9 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
             Some(actor) => format!("Added by {actor} at {}. ", t.created_at),
             None => format!("Added at {}. ", t.created_at),
         })
+        .text("Project: ");
+    parts::project_link(&mut html, &t.project);
+    html.text(". ")
         .link(&format!("/events?subject=task/{id}"), "Events")
         .raw("</p>\n<div class=\"text\">")
         .text(&t.body)

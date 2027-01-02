@@ -46,11 +46,13 @@ pub fn page(
     let tasks = task::summaries(store, states, before, PAGE + 1)?;
     let older = tasks.len() > PAGE as usize;
     let page = &tasks[..tasks.len().min(PAGE as usize)];
-    html.raw("<table><tr><th>Task</th><th>State</th><th>Role</th><th>Added by</th><th>Parent</th><th>Added</th><th>Done</th><th>Pull request</th></tr>\n");
+    html.raw("<table><tr><th>Task</th><th>Project</th><th>State</th><th>Role</th><th>Added by</th><th>Parent</th><th>Added</th><th>Done</th><th>Pull request</th></tr>\n");
     for s in page {
         let t = &s.task;
         html.raw("<tr><td>");
         parts::task_link(&mut html, t.id, &t.title);
+        html.raw("</td><td>");
+        parts::project_link(&mut html, &t.project);
         html.raw("</td><td>")
             .text(&t.state)
             .raw("</td><td>")
