@@ -19,9 +19,10 @@
 //! and containerd. The host must not give the user of the tick access to other
 //! privileged sockets.
 //!
-//! `systemd-run --user` could supervise the runs. The fab does not use it, because `setsid` needs no
-//! session bus, and keeps all the state of a run in the directory of the run, where the tick
-//! reads it.
+//! A run lives on when the service of the tick stops: with a systemd user manager, each run has a
+//! scope of its own, which `systemd-run --user --scope` makes. systemd does not supervise the run
+//! further: the run keeps all its state in the directory of the run, where the tick reads it, also
+//! on a host with no user manager.
 
 use crate::layout::Layout;
 use crate::session::Run;
@@ -163,11 +164,9 @@ impl Runner for Sandbox {
         };
         let flag = if resume { "--resume" } else { "--session-id" };
 
-        // setsid -f starts the run in its own session, so the run lives on after the tick ends.
         // The environment is new, and the token is only in it: arguments are visible to all users.
-        let mut command = Command::new("setsid");
+        let mut command = launcher(run, user_manager_of_host().as_ref());
         command
-            .env_clear()
             .env("RUN", &dir)
             .env("PATH", &path)
             .env("HOME", &home)
@@ -182,7 +181,7 @@ impl Runner for Sandbox {
             .env("FAB_STORE", view.join("store.db"))
             .env("FAB_READ_ONLY", "1")
             .env("FAB_VIEW", &view)
-            .args(["-f", "bash", "-c", OUTER, "run"])
+            .args(["bash", "-c", OUTER, "run"])
             .args([
                 "bwrap",
                 "--ro-bind",
@@ -257,7 +256,7 @@ impl Runner for Sandbox {
             .arg(&out);
         let status = command.status().context("cannot start the run")?;
         if !status.success() {
-            bail!("setsid failed to start the run");
+            bail!("the launcher of the run failed: {status}");
         }
         Ok(())
     }
@@ -316,6 +315,69 @@ fn engine_sockets() -> Vec<PathBuf> {
     sockets.sort();
     sockets.dedup();
     sockets
+}
+
+/// The systemd user manager of the host, which gives each run a scope of its own.
+struct UserManager {
+    /// The real path of systemd-run.
+    systemd_run: PathBuf,
+    /// `XDG_RUNTIME_DIR`, where systemd-run finds the user manager.
+    runtime_dir: PathBuf,
+    /// `DBUS_SESSION_BUS_ADDRESS`, if it is set.
+    bus: Option<std::ffi::OsString>,
+}
+
+/// The user manager of the host of the tick, if it has one.
+fn user_manager_of_host() -> Option<UserManager> {
+    user_manager(
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").as_deref(),
+    )
+}
+
+/// The user manager in the runtime directory `runtime_dir`: it has the socket `systemd/private`
+/// there. It also needs systemd-run on PATH.
+fn user_manager(
+    runtime_dir: Option<&std::ffi::OsStr>,
+    bus: Option<&std::ffi::OsStr>,
+) -> Option<UserManager> {
+    let runtime_dir = PathBuf::from(runtime_dir?);
+    if !runtime_dir.join("systemd/private").exists() {
+        return None;
+    }
+    Some(UserManager {
+        systemd_run: which("systemd-run").ok()?,
+        runtime_dir,
+        bus: bus.map(Into::into),
+    })
+}
+
+/// The command that starts the program in its arguments as a run, with a new environment.
+/// `setsid -f` starts the run in its own session, and returns, so the run lives on after the
+/// tick ends. A stop of the service of the tick ends each process in the cgroup of the service,
+/// so with a user manager, the run also gets a scope of its own, `fab-run-<task>-<run>`. The run
+/// does not get the variables that find the user manager.
+fn launcher(run: &Run, manager: Option<&UserManager>) -> Command {
+    let setsid = ["setsid", "-f"];
+    let Some(manager) = manager else {
+        let mut command = Command::new(setsid[0]);
+        command.env_clear().arg(setsid[1]);
+        return command;
+    };
+    let mut command = Command::new(&manager.systemd_run);
+    command
+        .env_clear()
+        .env("XDG_RUNTIME_DIR", &manager.runtime_dir);
+    if let Some(bus) = &manager.bus {
+        command.env("DBUS_SESSION_BUS_ADDRESS", bus);
+    }
+    command
+        .args(["--user", "--scope", "--quiet", "--collect", "--unit"])
+        .arg(format!("fab-run-{}-{}", run.task, run.id))
+        .args(["--", "env", "-u", "XDG_RUNTIME_DIR", "-u"])
+        .arg("DBUS_SESSION_BUS_ADDRESS")
+        .args(setsid);
+    command
 }
 
 /// The real path of a home directory that the fixed mounts of the sandbox do not hide.
@@ -765,6 +827,67 @@ mod tests {
         assert!(matches!(state, RunState::Running), "{state:?}");
     }
 
+    fn words(command: &Command) -> Vec<String> {
+        std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// A stop of the service of the tick ends each process of its cgroup. A run in a scope of its
+    /// own lives on.
+    #[test]
+    fn a_run_starts_in_its_own_scope_when_the_host_has_a_user_manager() {
+        let manager = UserManager {
+            systemd_run: PathBuf::from("/bin/systemd-run"),
+            runtime_dir: PathBuf::from("/run/user/1000"),
+            bus: Some("unix:path=/run/user/1000/bus".into()),
+        };
+        let command = launcher(&run(3), Some(&manager));
+        assert_eq!(
+            words(&command),
+            [
+                "/bin/systemd-run",
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "--unit",
+                "fab-run-7-3",
+                "--",
+                "env",
+                "-u",
+                "XDG_RUNTIME_DIR",
+                "-u",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "setsid",
+                "-f"
+            ]
+        );
+        // systemd-run finds the user manager with these, and the run does not get them.
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(envs.contains(&("XDG_RUNTIME_DIR".as_ref(), Some("/run/user/1000".as_ref()))));
+        assert!(envs.contains(&(
+            "DBUS_SESSION_BUS_ADDRESS".as_ref(),
+            Some("unix:path=/run/user/1000/bus".as_ref())
+        )));
+        assert_eq!(words(&launcher(&run(3), None)), ["setsid", "-f"]);
+        assert!(launcher(&run(3), None).get_envs().next().is_none());
+    }
+
+    #[test]
+    fn a_host_has_a_user_manager_when_its_socket_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(user_manager(Some(dir.path().as_os_str()), None).is_none());
+        assert!(user_manager(None, None).is_none());
+        std::fs::create_dir(dir.path().join("systemd")).unwrap();
+        std::fs::write(dir.path().join("systemd/private"), "").unwrap();
+        // The test passes where systemd-run is on PATH, and the fab needs systemd.
+        let manager = user_manager(Some(dir.path().as_os_str()), None).unwrap();
+        assert_eq!(manager.runtime_dir, dir.path());
+        assert!(manager.systemd_run.ends_with("systemd-run"));
+    }
+
     #[test]
     fn a_run_with_no_transcript_has_a_report_that_says_so() {
         let dir = tempfile::tempdir().unwrap();
@@ -974,6 +1097,36 @@ echo '{"type":"result","result":"Looked."}'
         assert_eq!((exit, output.report.as_str()), (Some(0), "Left."));
         std::thread::sleep(std::time::Duration::from_secs(2));
         assert!(!sandbox.layout.out(7, 1).join("late").exists());
+    }
+
+    /// It needs a systemd user manager too.
+    #[test]
+    #[ignore]
+    fn a_run_is_in_its_own_scope_not_in_the_cgroup_of_the_tick() {
+        let slow = "#!/usr/bin/env bash\ncat > /dev/null\nsleep 2\n\
+                    echo '{\"type\":\"result\",\"result\":\"Waited.\"}'\n";
+        let (_root, sandbox, _seed) = setup(slow);
+        assert!(
+            user_manager_of_host().is_some(),
+            "the host has no systemd user manager"
+        );
+        // A run id that no other run on the host has, so that the name of its scope is new.
+        let run = run(i64::from(std::process::id()));
+        sandbox.start(&run, "an-id", false, "Wait.").unwrap();
+        let pid = sandbox.layout.run(7, run.id).join("pid");
+        while std::fs::read_to_string(&pid).map_or(true, |pid| !pid.ends_with('\n')) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let pid = std::fs::read_to_string(&pid).unwrap();
+        let cgroup = std::fs::read_to_string(format!("/proc/{}/cgroup", pid.trim())).unwrap();
+        let (exit, output) = wait(&sandbox, &run);
+        assert_eq!((exit, output.report.as_str()), (Some(0), "Waited."));
+        assert!(
+            cgroup
+                .trim_end()
+                .ends_with(&format!("/fab-run-7-{}.scope", run.id)),
+            "{cgroup}"
+        );
     }
 
     #[test]
