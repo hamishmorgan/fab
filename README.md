@@ -100,6 +100,18 @@ fab task done 2
 
 The event of an edit keeps the old and the new text, and the event of a drop keeps the reason.
 
+The command `fab` reads each record that the UI shows. These commands only read, so they work in a read-only fab too:
+
+```sh
+fab task show 1              # the task, its decisions, its session, and its runs
+fab run list --task 1        # the runs, oldest first: all runs, or the runs of one task
+fab run show 3 --prompt --transcript   # the reason, the times, the exit status, the usage, the report, and the files
+fab decision show 2          # the decision, who asked it, who answered it, and the run before it
+fab events --subject task/1  # the events, oldest first
+```
+
+The session of a task gives the agent session, the pull request, the commit that the builder last got feedback about, and the commit that the tick last asked the owner about. `fab run show` removes the token of the agent from the prompt and the transcript, as the UI does, so it needs the token, as the tick does. A read-only fab needs no token, because the view of a builder has no token.
+
 A builder reads the history of the fab, and cannot change it. Before each run, the tick makes the view of the run: a copy of the store, which the backup API of SQLite makes as one read, and a copy of the runs of all tasks, in `tasks/<task>/runs/<run>`, with the token of the agent removed from the copy of the store and from each file of the runs. The view has no symbolic links, and no output directory of a run that has not ended. The sandbox hides the home of the fab, and shows the view read-only as `$FAB_HOME`, with the command `fab` of the tick on PATH. There, `FAB_READ_ONLY` is set, so `fab` opens the copy read-only, and refuses each command that changes the store, with an error that says that a builder adds tasks and decisions through `$FAB_OUT/tasks.json` and `$FAB_OUT/decision.json`. The run removes its view when it ends. So the view gives a builder no new way to write: the tick adds the tasks and decisions of a builder only from `$FAB_OUT`.
 
 `fab ui` serves web pages about the store and the runs: the open decisions, the running runs, the tasks, the routines with their tasks and events, the objectives with their assessments and the tasks that they added, the events, and each run with its report, prompt, and transcript. A page lists all decisions, newest first, with a filter for open, answered, or all decisions. The page of each decision shows its full text, who asked it, who answered it, its task, and the newest run of its task that started before the decision. A page lists the merged changes, newest first: for each, its task, its pull request, the total usage of the runs of its task, and whether it needed the owner, because its task asked a decision or waited for an approval of the owner on GitHub. The page derives these from the events. It listens on `127.0.0.1:7070`. `--addr` or `FAB_UI_ADDR` changes the address, which must be a loopback address. Each process that reaches its port reads the pages, so reach it from another host through an SSH tunnel: run `ssh -N -L 7070:127.0.0.1:7070 <host>`, and then open `http://localhost:7070/`. Each link to a pull request goes to the repository of the project of its task. It needs the token of the agent, as the tick does, to remove it from the text that it shows. When the file of its binary changes, it runs the new file in its own process, with the same arguments, so that it runs the newest build: [`factory/README.md`](factory/README.md#run-the-ui) says how to run it as a service.
