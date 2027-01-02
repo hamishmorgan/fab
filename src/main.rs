@@ -51,6 +51,7 @@ impl Command {
             ),
             Command::Events { .. } | Command::Ui { .. } => false,
             Command::Tick { .. } => true,
+            Command::Resume => true,
         }
     }
 }
@@ -82,6 +83,10 @@ enum Command {
         #[arg(long)]
         after: Option<i64>,
     },
+    /// End the pause at the usage limit now, for example after a change of plan, so that the next
+    /// tick starts runs. A stop at the limit after it pauses the fab again. Prints the events of
+    /// the resume.
+    Resume,
     /// Run one tick: end the runs that finished, fire the routines that are due, and take the next
     /// step for each open task.
     /// Prints the events of the tick.
@@ -451,6 +456,25 @@ fn run(cli: Cli) -> Result<()> {
                 ..Default::default()
             },
         )?),
+        Command::Resume => {
+            let after = event::list(
+                &store,
+                &event::Filter {
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            )?
+            .first()
+            .map(|e| e.id);
+            tick::resume(&mut store, actor()?)?;
+            print(&event::list(
+                &store,
+                &event::Filter {
+                    after,
+                    ..Default::default()
+                },
+            )?)
+        }
         Command::Tick {
             repo,
             owner,
