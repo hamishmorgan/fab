@@ -182,10 +182,10 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
         ..Default::default()
     };
     // A failed start records the start and the end of its run, and a failed retry after the usage
-    // limit records the limit again, so look past them.
+    // limit or a loss records the limit or the loss again, so look past them.
     let again = event::list(store, &filter)?
         .iter()
-        .rfind(|e| !["run.started", "run.ended", "run.limited"].contains(&e.kind.as_str()))
+        .rfind(|e| !["run.started", "run.ended", "run.limited", LOST].contains(&e.kind.as_str()))
         .is_some_and(|e| e.kind == "tick.failed" && e.data["error"] == error.as_str());
     record(store, task, "tick.failed", json!({"error": error}))?;
     let open = decision::for_task(store, task)?
@@ -265,16 +265,26 @@ fn step(
         *busy += 1;
         return Ok(());
     }
-    if let Some(why) = limited(store, id)? {
+    if let Some((kind, why)) = interrupted(store, id)? {
         // The run did not do its work, so the same session resumes it, with the same reason.
         if *busy < settings.slots {
             let session = session.expect("a run has a session");
-            let prompt = if assesses { ASSESS_LIMITED } else { LIMITED };
+            let lost = kind == LOST;
+            let prompt = match (lost, assesses) {
+                (true, true) => ASSESS_LOST_PROMPT,
+                (true, false) => LOST_PROMPT,
+                (false, true) => ASSESS_LIMITED,
+                (false, false) => LIMITED,
+            };
             if let Err(err) = begin(store, runner, &session, &task, &why, prompt) {
                 // A retry that did not start did not do the work either, so the next tick tries
                 // again, with no wait.
-                let data = json!({"run": null, "reason": why, "until": settings.now});
-                record(store, id, "run.limited", data)?;
+                let data = if lost {
+                    json!({"run": null, "reason": why})
+                } else {
+                    json!({"run": null, "reason": why, "until": settings.now})
+                };
+                record(store, id, &kind, data)?;
                 return Err(err);
             }
             *busy += 1;
@@ -452,6 +462,29 @@ const ASSESS_LIMITED: &str = "Your last run stopped at the usage limit of the su
 has reset. Continue the assessment that your last prompt asked for. Commit nothing, write \
 $FAB_OUT/assessment.json, and stop. Your final message is your report.";
 
+/// The start of each prompt that resumes a run that the host lost.
+macro_rules! lost_start {
+    () => {
+        "Your last run was lost: it ended with no exit status, for example because something \
+outside the fab stopped it. Code took nothing of its output: it pushed no commits, and read no \
+files from $FAB_OUT, which is a new directory for each run. "
+    };
+}
+
+/// The prompt that resumes a run that the host lost.
+const LOST_PROMPT: &str = concat!(
+    lost_start!(),
+    "Continue the work that your last prompt asked for, and write again to $FAB_OUT each file \
+that the work needs. Commit, run checks/all.sh, and stop. Your final message is your report."
+);
+
+/// The prompt that resumes an assessment that the host lost.
+const ASSESS_LOST_PROMPT: &str = concat!(
+    lost_start!(),
+    "Continue the assessment that your last prompt asked for. Commit nothing, write \
+$FAB_OUT/assessment.json, and stop. Your final message is your report."
+);
+
 /// The report of the agent says that it stopped at a usage limit, for example
 /// "You've hit your 5-hour limit · resets 8:50pm (Europe/London)". The agent gives the reset
 /// time in a time zone, and the fab has no time zone database, so the runner gives the reset time
@@ -491,18 +524,42 @@ fn paused_until(store: &Store) -> Result<u64> {
         .unwrap_or(0))
 }
 
-/// The reason of the newest run of a task, if the run stopped at the usage limit and has not
-/// been resumed.
-fn limited(store: &Store, task: i64) -> Result<Option<String>> {
+/// The kind of the event of a run that the host lost.
+const LOST: &str = "run.lost";
+
+/// The events that say whether the newest run of a task did its work: its start, and a stop at
+/// the usage limit or a loss, which the tick resumes.
+const INTERRUPTS: [&str; 3] = ["run.started", "run.limited", LOST];
+
+/// The kind of the event and the reason of the newest run of a task, if the run stopped at the
+/// usage limit or was lost, and has not been resumed.
+fn interrupted(store: &Store, task: i64) -> Result<Option<(String, String)>> {
     let filter = event::Filter {
         subject: Some(task::subject(task)),
         ..Default::default()
     };
     Ok(event::list(store, &filter)?
         .iter()
-        .rfind(|e| e.kind == "run.started" || e.kind == "run.limited")
-        .filter(|e| e.kind == "run.limited")
-        .and_then(|e| e.data["reason"].as_str().map(str::to_string)))
+        .rfind(|e| INTERRUPTS.contains(&e.kind.as_str()))
+        .filter(|e| e.kind != "run.started")
+        .and_then(|e| Some((e.kind.clone(), e.data["reason"].as_str()?.to_string()))))
+}
+
+/// The run resumes a lost run: the newest of [`INTERRUPTS`] before its start is a loss.
+fn resumes_lost(store: &Store, run: &Run) -> Result<bool> {
+    let filter = event::Filter {
+        subject: Some(task::subject(run.task)),
+        ..Default::default()
+    };
+    let events = event::list(store, &filter)?;
+    let start = events
+        .iter()
+        .position(|e| e.kind == "run.started" && e.data["run"] == run.id)
+        .unwrap_or(events.len());
+    Ok(events[..start]
+        .iter()
+        .rfind(|e| INTERRUPTS.contains(&e.kind.as_str()))
+        .is_some_and(|e| e.kind == LOST))
 }
 
 /// When the tick ran the review of the commit `head` of a task again, if it did, in seconds
@@ -673,6 +730,9 @@ fn finish(
         // The owner dropped the task while its builder ran: keep only the record of the run.
         return session::end_run(store, ACTOR, run, exit, &output.usage, &output.report);
     }
+    let Some(exit) = exit else {
+        return lost(store, run, &output);
+    };
     // Before any change, so that a run whose tasks the tick cannot add stays open, and the tick
     // records the error.
     check_waits(store, "tasks.json", &output.tasks)?;
@@ -715,7 +775,7 @@ fn finish(
         }
         (_, pr) => pr.is_some(),
     };
-    session::end_run(store, ACTOR, run, exit, &output.usage, &output.report)?;
+    session::end_run(store, ACTOR, run, Some(exit), &output.usage, &output.report)?;
     let actor = format!("builder/task-{id}");
     // A resumed builder can write the tasks of its earlier runs again, so an open subtask with
     // the same title is not added again.
@@ -772,7 +832,7 @@ fn finish(
         }
     } else if !has_pr && added.is_empty() {
         let question = format!(
-            "The builder made no commits (exit status {exit:?}). Its report:\n\n{}\n\nHow does the builder continue?",
+            "The builder made no commits (exit status {exit}). Its report:\n\n{}\n\nHow does the builder continue?",
             output.report
         );
         decision::ask(store, ACTOR, id, &stuck(id, question))?;
@@ -790,6 +850,34 @@ fn finish(
         decision::ask(store, ACTOR, id, &question)?;
     }
     Ok(())
+}
+
+/// Ends a run that the host lost: a run with no exit status, for example because something
+/// outside the fab stopped it. The cause is not the work, so the next tick resumes the session
+/// with the same reason, and the owner gets a question only when the resume is lost too, so that
+/// a cause that repeats does not loop.
+///
+/// A run with no exit status is lost even when it has a report, or files in its output: the
+/// script of the run writes the exit status last, after the agent and after the bundle of its
+/// commits, so the tick cannot tell a whole output from a part. So the tick takes nothing of it,
+/// and pushes nothing. The commits stay in the clone of the task, and are in the bundle of the
+/// next run.
+fn lost(store: &mut Store, run: &Run, output: &Output) -> Result<()> {
+    let id = run.task;
+    session::end_run(store, ACTOR, run, None, &output.usage, &output.report)?;
+    if resumes_lost(store, run)? {
+        let question = format!(
+            "Run {} of task {id} was lost, as the run before it was: it ended with no exit status, for example because something outside the fab stopped it. Its report:\n\n{}\n\nHow does the builder continue?",
+            run.id, output.report
+        );
+        return decision::ask(store, ACTOR, id, &stuck(id, question)).map(|_| ());
+    }
+    record(
+        store,
+        id,
+        LOST,
+        json!({"run": run.id, "reason": run.reason}),
+    )
 }
 
 /// Refuses tasks of a builder that wait for a task that does not exist, or for an entry that is
