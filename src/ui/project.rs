@@ -35,15 +35,16 @@ pub fn page(ui: &Ui, store: &Store, name: &str) -> Result<Option<String>> {
         .raw("</p>\n");
 
     html.raw("<h2>Tasks</h2>\n");
-    let tasks: Vec<_> = task::list(store, task::States::All)?
+    let mut tasks: Vec<_> = task::list(store, task::States::All)?
         .into_iter()
         .filter(|t| t.project == p.name)
         .collect();
+    tasks.sort_by_key(|t| std::cmp::Reverse(t.id));
     if tasks.is_empty() {
         html.raw("<p>None.</p>\n");
     } else {
         html.raw("<ul>");
-        for t in tasks.iter().rev() {
+        for t in &tasks {
             html.raw("<li>");
             parts::task_link(&mut html, t.id, &t.title);
             html.text(&format!(" ({})", t.state)).raw("</li>");
