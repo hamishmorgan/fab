@@ -14,8 +14,8 @@
 //! other process of the sandbox, so no process of the agent lives on after its run.
 //!
 //! The sandbox also hides the home of the fab, where the store and the runs are. It shows the
-//! [view](crate::view) of the run read-only instead, and the command `fab` of the tick on PATH, set
-//! to read the view and to refuse each change.
+//! [view](crate::view) of the run read-only instead, and the command `fab` of the tick on PATH, at
+//! `/run/user/fab/bin/fab`, set to read the view and to refuse each change.
 //!
 //! A read-only socket still connects, so the sandbox also hides the sockets of Docker, Podman,
 //! and containerd. The host must not give the user of the tick access to other
@@ -34,6 +34,12 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The directory of the command `fab` in the sandbox, which is on PATH. It is outside the homes,
+/// because bubblewrap makes each directory of the path of a bind, and the directories of the real
+/// path, in the home of the user, would show that home. `/run/user` is empty in the sandbox, so
+/// bubblewrap can make the directory.
+const FAB_BIN: &str = "/run/user/fab/bin";
+
 /// The author of the commits of a builder: the GitHub account that the tick pushes as.
 pub struct Author {
     pub name: String,
@@ -46,8 +52,8 @@ pub struct Sandbox {
     /// The real path of the agent program. The sandbox hides home directories, and shows the
     /// directory of the package of the agent.
     pub agent: PathBuf,
-    /// The real path of the command `fab`, which the sandbox shows on PATH, to read the view of
-    /// the run.
+    /// The real path of the command `fab`, which the sandbox shows on PATH, in `FAB_BIN`, to read
+    /// the view of the run.
     pub fab: PathBuf,
     /// The store, which the view of each run copies.
     pub store: PathBuf,
@@ -172,13 +178,9 @@ impl Runner for Sandbox {
             .and_then(Path::parent)
             .context("the agent has no package directory")?
             .to_path_buf();
-        let fab_dir = self
-            .fab
-            .parent()
-            .context("the command fab has no directory")?;
         let path = match std::env::var("PATH") {
-            Ok(path) if !path.is_empty() => format!("{}:{path}", fab_dir.display()),
-            _ => fab_dir.display().to_string(),
+            Ok(path) if !path.is_empty() => format!("{FAB_BIN}:{path}"),
+            _ => FAB_BIN.to_string(),
         };
         let flag = if resume { "--resume" } else { "--session-id" };
 
@@ -251,7 +253,9 @@ impl Runner for Sandbox {
                     .flatten(),
             )
             .args(bind("--ro-bind", &package))
-            .args(bind("--ro-bind", &self.fab))
+            .arg("--ro-bind")
+            .arg(&self.fab)
+            .arg(format!("{FAB_BIN}/fab"))
             .args(bind("--ro-bind", &view))
             .args(bind("--ro-bind", &mirror))
             .args(charter.iter().flat_map(|c| bind("--ro-bind", c)))
@@ -1022,11 +1026,13 @@ mod sandbox_tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    /// A fake agent: it fails if it can see the home of the user, else it commits, adds a task,
-    /// and gives a report in the form of the real agent.
+    /// A fake agent: it fails if it can see the home of the user, or the command `fab` at its real
+    /// path, which can be in that home. Else it commits, adds a task, and gives a report in the
+    /// form of the real agent.
     const AGENT: &str = r#"#!/usr/bin/env bash
 cat > /dev/null
 if [[ -e "HOME_OF_USER" ]]; then echo '{"type":"result","result":"the home is visible"}'; exit 1; fi
+if [[ -e "REAL_FAB" ]]; then echo '{"type":"result","result":"fab is at its real path"}'; exit 1; fi
 echo change > change.txt
 git add change.txt
 git commit -q -m change
@@ -1094,13 +1100,21 @@ echo '{"type":"result","result":"Looked."}'
         crate::task::add(&mut fab_store, "tester", "One", "", None, &[]).unwrap();
         let path = root.path().join("agent/bin/claude");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // A copy of the command fab in the temporary directory, which the sandbox hides, as the
+        // home of the user hides the command fab of the tick.
+        let fab = root.path().join("fab-bin/fab");
+        std::fs::create_dir_all(fab.parent().unwrap()).unwrap();
+        std::fs::copy(self::fab(), &fab).unwrap();
         let user_home = std::env::var("HOME").unwrap();
-        std::fs::write(&path, agent.replace("HOME_OF_USER", &user_home)).unwrap();
+        let agent = agent
+            .replace("HOME_OF_USER", &user_home)
+            .replace("REAL_FAB", &fab.display().to_string());
+        std::fs::write(&path, agent).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sandbox = Sandbox {
             layout,
             agent: path.canonicalize().unwrap(),
-            fab: fab(),
+            fab,
             store,
             token: "not a token".into(),
             model: "a-model".into(),
