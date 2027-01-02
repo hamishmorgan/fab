@@ -1,8 +1,9 @@
 //! The objectives: a list of the objectives that are not retired, which the overview shows, and
-//! the page of each objective with its routines, its assessments, and the tasks that they added.
+//! the page of each objective with its routines, its assessments, the tasks that they added, and,
+//! for the owner until it is retired, a form that retires it.
 
 use super::html::Html;
-use super::{Ui, parts};
+use super::{Ui, forms, parts};
 use crate::objective::{self, Objective};
 use crate::{Store, event::Event};
 use anyhow::Result;
@@ -39,7 +40,7 @@ pub fn table(html: &mut Html, store: &Store) -> Result<()> {
 }
 
 /// The page of objective `id`, or none if the objective does not exist.
-pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
+pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<String>> {
     if !objective::list(store)?.iter().any(|o| o.id == id) {
         return Ok(None);
     }
@@ -60,6 +61,13 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
         html.text(" Not retired.");
     }
     html.raw("</p>\n");
+    if o.retired_at.is_none() && forms::offer(&mut html, ui, owner) {
+        forms::start(&mut html, ui, &format!("/objectives/{id}/retire"));
+        html.raw(
+            "<p><button>Retire: stop its routines, and drop their open tasks</button></p>\
+             </form>\n",
+        );
+    }
     if let Some(reasons) = &o.reasons {
         html.raw("<p>The reasons of the newest assessment:</p>\n<div class=\"text\">")
             .text(reasons)
