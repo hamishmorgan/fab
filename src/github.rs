@@ -387,6 +387,9 @@ fn updated(result: Result<String>) -> Result<Update> {
         Err(err) if format!("{err:#}").contains("merge conflict between base and head") => {
             Ok(Update::Conflict)
         }
+        Err(err) if format!("{err:#}").contains("no new commits on the base branch") => {
+            Ok(Update::NotNeeded)
+        }
         Err(err) => Err(err),
     }
 }
@@ -530,6 +533,14 @@ mod tests {
         let other = error("gh: Not Found (HTTP 404)\n");
         assert!(updated(Err(other)).is_err());
         assert_eq!(updated(Ok(String::new())).unwrap(), Update::Done);
+    }
+
+    #[test]
+    fn an_update_without_new_commits_on_the_base_is_not_needed() {
+        let error = anyhow::anyhow!(
+            "\"gh\" \"api\" failed: gh: There are no new commits on the base branch. (HTTP 422)\n"
+        );
+        assert_eq!(updated(Err(error)).unwrap(), Update::NotNeeded);
     }
 
     fn commit(repo: &Path, files: &[(&str, &str)], message: &str) -> String {

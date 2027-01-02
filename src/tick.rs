@@ -47,6 +47,10 @@ pub enum Update {
     /// The default branch conflicts with the branch of the pull request, so the forge did not
     /// update it.
     Conflict,
+    /// The base branch has no commits that the branch of the pull request does not have, so
+    /// the forge did not update it. The compare API can say that the branch is behind after
+    /// the branch has the commits of the base.
+    NotNeeded,
 }
 
 /// What a run of the builder left.
