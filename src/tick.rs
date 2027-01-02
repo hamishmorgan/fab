@@ -273,7 +273,7 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
         )?;
         let before = resumed(store, run)?;
         if before.is_some_and(|e| e.kind == REFUSED && e.data["error"] == reason.as_str()) {
-            decision::ask_with(store, ACTOR, task, false, |d| {
+            decision::ask_with(store, ACTOR, task, |d| {
                 questions::refused(d, task, run.id, &reason)
             })?;
             return Ok(());
@@ -311,7 +311,7 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
             )?;
         }
         let ended = run.map(|r| r.id);
-        decision::ask_with(store, ACTOR, task, false, |d| {
+        decision::ask_with(store, ACTOR, task, |d| {
             questions::failed(d, task, &error, ended)
         })?;
     }
@@ -410,7 +410,10 @@ fn step(
         // No run, no open decision, and no pull request: a start failed. The tick starts the
         // builder again, up to a limit, so that a cause that repeats reaches the owner.
         let runs = session::runs(store, id)?.len();
-        if !runner.has_session(id, &session.agent_session) && runs < STARTS {
+        let exists = runner.has_session(id, &session.agent_session);
+        // A session that exists needs a prompt that says why it resumes, so only the owner gives
+        // the next step.
+        if !exists && runs < STARTS {
             if *busy < settings.slots {
                 begin(store, runner, &session, &task, "start", "")?;
                 *busy += 1;
@@ -419,7 +422,9 @@ fn step(
         }
         let last = last_report(store, id)?;
         let last = last.as_ref().map(|(run, report)| (*run, report.as_str()));
-        decision::ask_with(store, ACTOR, id, false, |d| questions::no_step(d, id, last))?;
+        decision::ask_with(store, ACTOR, id, |d| {
+            questions::no_step(d, id, runs, exists, last)
+        })?;
         return Ok(());
     };
     let forge = forge_of(store, forges, id)?;
@@ -502,7 +507,7 @@ fn step(
             // drops a task. The next commits of the builder open a new pull request.
             session::forget_pr(store, ACTOR, id)?;
             let repository = project_of(store, id)?.repository;
-            decision::ask_with(store, ACTOR, id, false, |d| {
+            decision::ask_with(store, ACTOR, id, |d| {
                 questions::closed(d, id, &repository, pr)
             })?;
         }
@@ -524,7 +529,7 @@ fn step(
                     let repository = project_of(store, id)?.repository;
                     let last = last_report(store, id)?;
                     let last = last.as_ref().map(|(run, report)| (*run, report.as_str()));
-                    decision::ask_with(store, ACTOR, id, false, |d| {
+                    decision::ask_with(store, ACTOR, id, |d| {
                         questions::same_head(d, id, &repository, pr, &step, &head, last)
                     })?;
                     session::set(store, ACTOR, id, Field::AskedHead, &head)?;
@@ -567,7 +572,7 @@ fn step(
                     }
                 } else {
                     let repository = project_of(store, id)?.repository;
-                    decision::ask_with(store, ACTOR, id, false, |d| {
+                    decision::ask_with(store, ACTOR, id, |d| {
                         questions::owner(d, id, &repository, pr, &head, why)
                     })?;
                 }
@@ -625,13 +630,9 @@ that the work needs. Commit, run checks/all.sh, and stop. Your final message is 
 
 /// The prompt that resumes a run that made no commits, added no tasks, and asked nothing.
 const EMPTY_PROMPT: &str = "Your last run made no commits, added no tasks, and wrote no decision, so code \
-cannot tell what your task needs next. Continue the work of your task, and end it in one of these ways. \
-Commit your change, and run checks/all.sh. Or, if the task needs no change, for example because the \
-default branch already does its work, commit nothing, and write {\"reason\": \"...\"} with the evidence, \
-such as the commit, the pull request, the file, and the line, to $FAB_OUT/no-change.json. Or, if your \
-task must wait for another task, write {\"after\": [<ids>], \"reason\": \"...\"} to $FAB_OUT/wait.json. \
-Or, if only the owner can choose, write $FAB_OUT/decision.json. Then stop. Your final message is your \
-report.";
+cannot tell what your task needs next. Continue the work of your task, and end it in one of the ways that \
+your first prompt says: commit your change and run checks/all.sh, or write $FAB_OUT/no-change.json, \
+$FAB_OUT/wait.json, or $FAB_OUT/decision.json. Then stop. Your final message is your report.";
 
 /// The prompt that resumes an assessment that gave no assessment.
 const ASSESS_EMPTY_PROMPT: &str = "Your last run wrote no $FAB_OUT/assessment.json. Continue the \
@@ -1022,16 +1023,17 @@ fn finish(
             "the builder made commits, but a task that assesses an objective makes no commits, so the tick pushed nothing and recorded nothing of the run",
         ));
     }
+    // The checks of wait.json that can refuse the run come before the push, and the waits after
+    // it, so that a run that the push refuses, for example for a secret, leaves no waits.
     if let Some(wait) = &output.wait {
-        // A retry after a failure of the forge makes the same waits again.
-        let new: Vec<i64> = wait
-            .after
-            .iter()
-            .copied()
-            .filter(|a| !task.after.contains(a))
-            .collect();
-        let actor = format!("builder/task-{id}");
-        wait::add(store, &actor, id, &new).map_err(|e| refuse(format!("wait.json: {e:#}")))?;
+        for &a in &wait.after {
+            if a == id {
+                return Err(refuse(format!(
+                    "wait.json: task {id} cannot wait for itself"
+                )));
+            }
+            task::show(store, a).map_err(|e| refuse(format!("wait.json: {e:#}")))?;
+        }
     }
     let pushed = match objective {
         Some(_) => None,
@@ -1066,6 +1068,17 @@ fn finish(
         }
         (_, pr) => pr.is_some(),
     };
+    if let Some(wait) = &output.wait {
+        // A retry after a failure of the forge makes the same waits again. The checks above
+        // leave only a cycle for the store to refuse, which is an error of the tick.
+        let new: Vec<i64> = wait
+            .after
+            .iter()
+            .copied()
+            .filter(|a| !task.after.contains(a))
+            .collect();
+        wait::add(store, &format!("builder/task-{id}"), id, &new)?;
+    }
     session::end_run(
         store,
         ACTOR,
@@ -1125,7 +1138,7 @@ fn finish(
         record(store, id, WAITED, data)?;
     } else if let Some((objective, assessment)) = assessment {
         if !assessment.met && assessment.tasks.is_empty() {
-            decision::ask_with(store, ACTOR, id, false, |d| {
+            decision::ask_with(store, ACTOR, id, |d| {
                 questions::unmet(d, id, objective, &assessment.reasons)
             })?;
         } else if !has_pr {
@@ -1135,12 +1148,12 @@ fn finish(
     } else if !has_pr && added.is_empty() {
         if let Some(no_change) = &output.no_change {
             // Only the owner drops a task.
-            decision::ask_with(store, ACTOR, id, false, |d| {
+            decision::ask_with(store, ACTOR, id, |d| {
                 questions::no_change(d, id, &no_change.reason, &output.report)
             })?;
         } else if resumes(store, run, EMPTY)? {
             let before = resumed(store, run)?.and_then(|e| e.data["run"].as_i64());
-            decision::ask_with(store, ACTOR, id, false, |d| {
+            decision::ask_with(store, ACTOR, id, |d| {
                 questions::no_commits(d, id, before, run.id, exit, &output.report)
             })?;
         } else {
@@ -1154,7 +1167,7 @@ fn finish(
         }
     } else if !has_pr {
         // Only the owner drops a task, so the owner decides whether the new tasks replace it.
-        decision::ask_with(store, ACTOR, id, false, |d| {
+        decision::ask_with(store, ACTOR, id, |d| {
             questions::split(d, id, &added, &output.report)
         })?;
     }
@@ -1191,7 +1204,7 @@ fn lost(store: &mut Store, run: &Run, output: &Output) -> Result<()> {
             .find(|&r| r < run.id)
             .unwrap_or(run.id);
         let question = |d| questions::lost(d, id, before, run.id, &output.report);
-        return decision::ask_with(store, ACTOR, id, false, question).map(|_| ());
+        return decision::ask_with(store, ACTOR, id, question).map(|_| ());
     }
     record(
         store,

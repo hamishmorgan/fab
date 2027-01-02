@@ -200,6 +200,12 @@ fn a_task_with_no_next_step_asks_in_plain_words() {
     }
     let d = question(&fab);
     assert!(d.question.contains("no pull request"), "{}", d.question);
+    assert!(
+        d.question
+            .contains("The tick started its builder 3 times, and the builder never started."),
+        "{}",
+        d.question
+    );
     assert!(d.question.contains("the sandbox"), "{}", d.question);
     assert!(answers(&d));
 }
@@ -245,4 +251,30 @@ fn the_tick_looks_again_at_the_next_tick_before_it_says_that_a_run_made_no_new_c
     assert!(d.question.contains("I disagree with the finding."));
     assert!(d.question.contains(LINK));
     assert!(answers(&d));
+}
+
+#[test]
+fn a_task_whose_session_exists_but_has_no_next_step_asks_with_the_real_facts() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    // The run ends outside the tick, so the task has a session, one run, and no pull request.
+    let run = session::open_runs(&fab.store).unwrap().remove(0);
+    session::end_run(&mut fab.store, "fab", &run, Some(0), &json!(null), "Gone.").unwrap();
+    fab.tick();
+    assert_eq!(
+        fab.starts(),
+        1,
+        "a session that exists does not start again"
+    );
+    let d = question(&fab);
+    assert!(
+        d.question
+            .contains("Its agent session exists, and it has 1 runs"),
+        "{}",
+        d.question
+    );
+    assert!(!d.question.contains("never started"), "{}", d.question);
+    assert!(d.question.contains("Gone."), "{}", d.question);
+    assert_eq!(d.task, task);
 }

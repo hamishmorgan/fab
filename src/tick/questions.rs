@@ -97,19 +97,32 @@ pub(super) fn failed(d: i64, task: i64, error: &str, ended: Option<i64>) -> Ques
 }
 
 /// A task has no pull request, no open run, and no question, so the tick has no next step for it.
-/// `last` is the newest run and its report.
-pub(super) fn no_step(d: i64, task: i64, last: Option<(i64, &str)>) -> Question {
+/// `runs` is the number of its runs, `session` says whether its agent session exists, and `last`
+/// is the newest run and its report.
+pub(super) fn no_step(
+    d: i64,
+    task: i64,
+    runs: usize,
+    session: bool,
+    last: Option<(i64, &str)>,
+) -> Question {
+    let what = if session {
+        format!(
+            "Its agent session exists, and it has {runs} runs, but none of them left a pull request."
+        )
+    } else {
+        format!("The tick started its builder {runs} times, and the builder never started.")
+    };
     let last = match last {
         Some((run, report)) => format!(" The report of its last run, {run}:\n\n{}", block(report)),
         None => " It has no runs.".to_string(),
     };
     build(
         format!(
-            "Task {task} has no pull request, no open run, and no open question, so the tick has no next step for it. The tick started its builder {} times, and the builder did not start or gave no result.{last}\n\n{}",
-            super::STARTS,
+            "Task {task} has no pull request, no open run, and no open question, so the tick has no next step for it. {what}{last}\n\n{}",
             history(task)
         ),
-        vec![fix(d), drop_task(task, "Its builder does not start.")],
+        vec![fix(d), drop_task(task, "Its builder cannot go on.")],
         0,
         "the builder can go on when the cause is gone.",
     )
@@ -264,9 +277,6 @@ fn capital(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The way to approve a protected change while the fab uses the account of the owner.
-const OWN_ACCOUNT: &str = "Give the fab a GitHub account of its own: the fab then opens its pull requests with that account, and you approve this one on GitHub as FAB_OWNER, with `gh pr review <number> --approve`.";
-
 /// A notice: a protected change waits for the approval of the owner, and GitHub refused to ask.
 pub(super) fn approval(task: i64, repository: &str, pr: i64, head: &str) -> Question {
     build(
@@ -275,7 +285,9 @@ pub(super) fn approval(task: i64, repository: &str, pr: i64, head: &str) -> Ques
             link(repository, pr)
         ),
         vec![
-            OWN_ACCOUNT.replace("<number>", &format!("{pr} --repo {repository}")),
+            format!(
+                "Give the fab a GitHub account of its own: the fab then opens its pull requests with that account, and you approve this one on GitHub as FAB_OWNER, with `gh pr review {pr} --repo {repository} --approve`."
+            ),
             drop_task(task, "The owner does not approve its protected change."),
         ],
         0,
