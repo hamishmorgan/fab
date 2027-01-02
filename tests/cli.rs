@@ -879,3 +879,34 @@ fn show_and_list_give_the_role_and_the_actor_of_each_task() {
     assert_eq!(list[1]["role"], "assessor");
     assert_eq!(list[1]["actor"], "routine/1");
 }
+
+#[test]
+fn limits_gives_the_newest_state_of_each_usage_limit() {
+    let fab = Fab::new();
+    assert_eq!(fab.ok(&["limits"]), serde_json::json!([]));
+    let mut store = fab::Store::open(&fab.store()).unwrap();
+    let task = fab::task::add(&mut store, "tester", "One", "", None, &[]).unwrap();
+    let run = fab::session::start_run(&mut store, "tester", task.id, "start").unwrap();
+    let limit = fab::limits::Limit {
+        window: "seven_day".into(),
+        utilization: 0.5,
+        resets_at: 1798952400,
+        status: "allowed".into(),
+    };
+    fab::session::end_run(
+        &mut store,
+        "tester",
+        &run,
+        Some(0),
+        &Value::Null,
+        &[limit],
+        "",
+    )
+    .unwrap();
+    let limits = fab.ok(&["limits"]);
+    assert_eq!(limits[0]["window"], "seven_day");
+    assert_eq!(limits[0]["utilization"], 0.5);
+    assert_eq!(limits[0]["resets_at"], 1798952400);
+    assert_eq!(limits[0]["status"], "allowed");
+    assert_eq!(limits[0]["run"], run.id);
+}

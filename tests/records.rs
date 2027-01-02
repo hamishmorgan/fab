@@ -56,7 +56,7 @@ fn fixture() -> tempfile::TempDir {
     session::set(&mut store, "fab", one.id, Field::FedHead, "abc").unwrap();
     let run = session::start_run(&mut store, "fab", one.id, "start").unwrap();
     let usage = json!({"cost_usd": 1.5, "turns": 3, "duration_ms": 4000});
-    session::end_run(&mut store, "fab", &run, Some(0), &usage, "Did it.").unwrap();
+    session::end_run(&mut store, "fab", &run, Some(0), &usage, &[], "Did it.").unwrap();
     session::start_run(&mut store, "fab", two.id, "start").unwrap();
     let dir = Layout {
         home: home.path().to_path_buf(),

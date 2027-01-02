@@ -10,7 +10,7 @@ impl Fixture {
             session::create(&mut self.store, "fab", task, "a-session").unwrap();
         }
         let run = session::start_run(&mut self.store, "fab", task, "start").unwrap();
-        session::end_run(&mut self.store, "fab", &run, Some(0), &usage, "").unwrap();
+        session::end_run(&mut self.store, "fab", &run, Some(0), &usage, &[], "").unwrap();
     }
 }
 

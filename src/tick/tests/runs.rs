@@ -120,16 +120,23 @@ fn a_failed_start_goes_to_the_owner() {
 }
 
 #[test]
-fn the_end_of_a_run_records_its_usage_and_report() {
+fn the_end_of_a_run_records_its_usage_limits_and_report() {
     let mut fab = Fab::new();
     let task = fab.add("One");
     fab.tick();
     let usage = serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9});
+    let limits = vec![crate::limits::Limit {
+        window: "five_hour".into(),
+        utilization: 0.4,
+        resets_at: 1798718400,
+        status: "allowed".into(),
+    }];
     fab.end(
         task,
         Some("h1"),
         Output {
             usage: usage.clone(),
+            limits: limits.clone(),
             ..Fab::report("Done.")
         },
     );
@@ -144,6 +151,7 @@ fn the_end_of_a_run_records_its_usage_and_report() {
     .unwrap();
     let ended = events.iter().find(|e| e.kind == "run.ended").unwrap();
     assert_eq!(ended.data["usage"], usage);
+    assert_eq!(ended.data["limits"], serde_json::to_value(&limits).unwrap());
     assert_eq!(ended.data["report"], "Done.");
 }
 
