@@ -72,8 +72,14 @@ pub fn add(
         // An objective has no command that changes its statement, so its routine keeps a copy.
         let task_title = format!("Assess objective {id}: {title}");
         let body = assessment_body(id, statement);
-        let every = Trigger::Every(every);
-        routine::insert(tx, actor, &task_title, &body, &every, Some(id))?;
+        routine::insert(
+            tx,
+            actor,
+            &task_title,
+            &body,
+            &Trigger::Every(every),
+            Some(id),
+        )?;
         get_in(tx, id)
     })
 }

@@ -229,3 +229,34 @@ fn the_event_trigger_of_a_routine_of_an_objective_adds_no_assessment() {
     merged(&mut store);
     assert_eq!(fire_and_finish(&mut store, T), 0);
 }
+
+#[test]
+fn the_store_gives_a_schedule_to_an_objective_whose_only_routine_has_an_event_trigger() {
+    let (dir, mut store) = store();
+    let objective = crate::objective::add(&mut store, "owner", "Tested", "A state.", HOUR)
+        .unwrap()
+        .id;
+    let routine = store
+        .change(|tx| {
+            tx.execute("DELETE FROM routines WHERE objective = ?1", [objective])?;
+            let trigger = Trigger::Event("pr.merged".into());
+            insert(tx, "owner", "Assess", "", &trigger, Some(objective))
+        })
+        .unwrap()
+        .id;
+    // The store is at the version before the step that gives the schedule.
+    store.conn().pragma_update(None, "user_version", 7).unwrap();
+    drop(store);
+    let mut store = Store::open(&dir.path().join("store.db")).unwrap();
+    let changed = show(&store, routine).unwrap().routine;
+    assert_eq!((changed.every, changed.event), (Some(86400), None));
+    let filter = event::Filter {
+        subject: Some(subject(routine)),
+        kind: Some("routine.changed".into()),
+        ..Default::default()
+    };
+    let events = event::list(&store, &filter).unwrap();
+    assert_eq!(events[0].actor, "fab");
+    assert_eq!(events[0].data["every"], 86400);
+    assert_eq!(fire(&mut store, T).unwrap().len(), 1);
+}

@@ -177,8 +177,6 @@ pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
             if routine.state != "active" || task_is_open(tx, &routine)? {
                 return Ok(None);
             }
-            // An objective is assessed only on a schedule and when the tasks of its last
-            // assessment are done, so the event trigger of its routine does not fire.
             let takes_trigger = routine.objective.is_none() || routine.every.is_some();
             let trigger = if takes_trigger {
                 triggered(tx, &routine, now)?
