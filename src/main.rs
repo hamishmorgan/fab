@@ -6,8 +6,7 @@ use fab::github::{GitHub, Repositories};
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
 use fab::{
-    Store, decision, event, limits, objective, project, routine, run, session, status, task, tick,
-    wait,
+    Store, decision, event, objective, project, routine, run, session, status, task, tick, wait,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -55,11 +54,9 @@ impl Command {
                 command,
                 ObjectiveCommand::List | ObjectiveCommand::Show { .. }
             ),
-            Command::Run(_)
-            | Command::Events { .. }
-            | Command::Limits
-            | Command::Ui { .. }
-            | Command::Status => false,
+            Command::Run(_) | Command::Events { .. } | Command::Ui { .. } | Command::Status => {
+                false
+            }
             Command::Tick { .. } | Command::Resume => true,
         }
     }
@@ -96,13 +93,10 @@ enum Command {
         after: Option<i64>,
     },
     /// Show whether the loop runs the tick: the time of the end of the last tick, its error if it
-    /// failed, whether it is older than ten minutes, and until when the tick starts no runs because
-    /// of the usage limit.
+    /// failed, whether it is older than ten minutes, until when the tick starts no runs because of
+    /// the usage limit, and the newest state of each usage limit of the subscription, as the runs
+    /// that ended last read it from the agent.
     Status,
-    /// Show the newest state of each usage limit of the subscription, as the runs that ended last
-    /// read it from the agent: its window, the part that is used, from 0 to 1, when it resets, in
-    /// seconds since 1970, its status, and the run that read it.
-    Limits,
     /// End the pause at the usage limit now, for example after a change of plan, so that the next
     /// tick starts runs. A later stop at the usage limit pauses the tick again. Prints the event of
     /// the resume.
@@ -543,7 +537,6 @@ fn run(cli: Cli) -> Result<()> {
             let home = layout::default_home().context("set FAB_HOME or HOME")?;
             print(&status::get(&store, &Layout { home }, fab::now())?)
         }
-        Command::Limits => print(&limits::newest(&store)?),
         Command::Resume => {
             tick::resume(&mut store, actor()?)?;
             print(&event::list(

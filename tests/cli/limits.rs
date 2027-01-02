@@ -13,9 +13,9 @@ fn resume_records_who_ended_the_pause_at_the_usage_limit() {
 }
 
 #[test]
-fn limits_gives_the_newest_state_of_each_usage_limit() {
+fn the_status_gives_the_newest_state_of_each_usage_limit() {
     let fab = Fab::new();
-    assert_eq!(fab.ok(&["limits"]), serde_json::json!([]));
+    assert_eq!(fab.ok(&["status"])["limits"], serde_json::json!([]));
     let mut store = fab::Store::open(&fab.store()).unwrap();
     let task = fab::task::add(&mut store, "tester", "One", "", None, &[]).unwrap();
     let run = fab::session::start_run(&mut store, "tester", task.id, "start").unwrap();
@@ -35,7 +35,7 @@ fn limits_gives_the_newest_state_of_each_usage_limit() {
         "",
     )
     .unwrap();
-    let limits = fab.ok(&["limits"]);
+    let limits = &fab.ok(&["status"])["limits"];
     assert_eq!(limits[0]["window"], "seven_day");
     assert_eq!(limits[0]["utilization"], 0.5);
     assert_eq!(limits[0]["resets_at"], 1798952400);

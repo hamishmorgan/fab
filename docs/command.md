@@ -24,7 +24,6 @@ fab run list --task 1        # the runs, oldest first: all runs, or the runs of 
 fab run show 3 --prompt --transcript   # the reason, the times, the exit status, the usage, the report, and the files
 fab decision show 2          # the decision, who asked it, who answered it, and the run before it
 fab events --subject task/1  # the events, oldest first
-fab limits                   # the newest state of each usage limit, and the run that read it
 ```
 
 The session of a task gives the agent session, the pull request, the commit that the builder last got feedback about, and the commit that the tick last asked the owner about.
