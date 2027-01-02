@@ -13,6 +13,13 @@
    The tick resumes the builder with the failed checks, the blocking findings, and conflicts.
    A builder that waits gives up its sandbox.
    The tick has no cap on the runs of a builder: the builder writes a decision when its attempts do not narrow the problem, and the tick asks the owner when a fix run gives the same commit again.
+   The tick looks again at the next tick before it asks, because GitHub can give the commit from before a push for a moment.
+   A start of a builder that fails is not a question for the owner either: the tick starts it again, and asks the owner when the same error comes twice in a row, or after 3 starts of a builder whose agent session never started.
+   A task whose agent session exists, but that has no pull request, no open run, and no question, goes to the owner at once, because a resume needs a reason.
+   A check of the tick that refuses the output of a run, such as the secret check when it finds a secret, or a wait of an entry of `tasks.json` for a task that does not exist, is not a question for the owner either: the tick pushes nothing, takes none of the files of the run, and resumes the session with the reason.
+   A run that makes no commits, adds no tasks, and asks nothing gets a resume too, which asks the builder to commit, or to say why it makes no change.
+   The tick makes one such resume, after a refused run or a run with no change, whatever the cause, since the last commit that it pushed for the task or the last answer of the owner: the next such run goes to the owner, so that causes that take turns do not loop.
+   A builder whose task needs no change, for example because the default branch already does its work, writes `{"reason": "..."}` with the evidence to `$FAB_OUT/no-change.json`, and the tick asks the owner to drop the task, with the exact command and that reason.
    A run that stops at the usage limit of the subscription is not a question for the owner: the tick starts no runs until the limit resets, or for 30 minutes when the transcript gives no time of the reset, and then resumes the session with the same reason.
    The owner ends the pause at once with `fab resume`, for example after a change of plan, and a later stop at the usage limit pauses the tick again.
    A run that the host loses, for example because something outside the fab stops it, ends with no exit status.
@@ -39,3 +46,7 @@
    A reviewer runs in CI and does not read the store, so no finding of an earlier review reaches its prompt, as the decision independent review says.
 6. A question of a builder is a decision in the store too.
    Only its task waits for the answer.
+   The tick asks the owner only when the owner must choose.
+   Each question of the tick says in plain words what happened and the evidence, such as the pull request, the commit, and the report of the run.
+   Each option says what it does, and gives its exact command, for example `fab decision answer <id> "<your answer>"` or `fab task drop <id> --reason <reason>`.
+   The question says which option the tick recommends, and why.

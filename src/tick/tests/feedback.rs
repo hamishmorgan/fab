@@ -24,6 +24,7 @@ fn failed_checks_resume_the_builder_once_for_each_commit() {
     assert_eq!(fab.starts(), 3);
     fab.end(task, None, Fab::report("Still no idea."));
     fab.tick();
+    fab.tick();
     assert_eq!(fab.open_decisions().len(), 1);
 }
 

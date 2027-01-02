@@ -34,13 +34,15 @@ pub fn list(ui: &Ui, store: &Store, state: Option<String>) -> Result<String> {
     }
     html.raw("</p>\n");
     let tasks = task::list(store, task::States::All)?;
-    let answers = event::list(
-        store,
-        &event::Filter {
-            kind: Some("decision.answered".into()),
+    // A drop of a task closes its open decisions with the event `decision.closed`.
+    let mut answers = Vec::new();
+    for kind in ["decision.answered", "decision.closed"] {
+        let filter = event::Filter {
+            kind: Some(kind.into()),
             ..Default::default()
-        },
-    )?;
+        };
+        answers.extend(event::list(store, &filter)?);
+    }
     html.raw("<table><tr><th>Decision</th><th>Task</th><th>Asked</th><th>Answer</th><th>Answered by</th><th>Answered</th></tr>\n");
     for d in decision::list(store, true)?
         .iter()

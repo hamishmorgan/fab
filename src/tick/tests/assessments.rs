@@ -4,7 +4,7 @@ use super::*;
 
 /// Adds an objective that a daily routine assesses, and ticks, so that its assessment starts.
 /// Gives the objective and the task of the assessment.
-fn assessing(fab: &mut Fab) -> (i64, i64) {
+pub(super) fn assessing(fab: &mut Fab) -> (i64, i64) {
     let objective = crate::objective::add(&mut fab.store, "owner", "Tested", "A state.", 86400)
         .unwrap()
         .id;
@@ -13,7 +13,7 @@ fn assessing(fab: &mut Fab) -> (i64, i64) {
     (objective, task)
 }
 
-fn assessed(met: bool, tasks: &[&str]) -> Output {
+pub(super) fn assessed(met: bool, tasks: &[&str]) -> Output {
     Output {
         report: "Assessed.".into(),
         assessment: Some(crate::objective::Assessment {
@@ -87,17 +87,23 @@ fn an_assessment_pushes_nothing() {
 }
 
 #[test]
-fn an_assessment_that_makes_commits_pushes_nothing_and_goes_to_the_owner() {
+fn an_assessment_that_makes_commits_pushes_nothing_and_resumes_and_then_goes_to_the_owner() {
     let mut fab = Fab::new();
     let (id, task) = assessing(&mut fab);
     fab.end(task, Some("h1"), assessed(true, &[]));
     fab.tick();
     assert!(fab.forge.pushed.borrow().is_empty());
     assert!(fab.forge.opened.borrow().is_empty());
-    assert_eq!(fab.failures(), 1);
     assert_eq!(objective(&fab, id).state, "unknown");
     assert_eq!(task::show(&fab.store, task).unwrap().task.state, "open");
-    // The same error twice goes to the owner, and ends the run.
+    // The builder resumes with the reason, with a prompt that asks for no commits.
+    assert!(fab.open_decisions().is_empty());
+    assert_eq!(fab.starts(), 2);
+    let prompt = fab.last_prompt();
+    assert!(prompt.contains("makes no commits"), "{prompt}");
+    assert!(prompt.contains("Commit nothing"), "{prompt}");
+    // The same refusal again goes to the owner, and ends the run.
+    fab.end(task, Some("h1"), assessed(true, &[]));
     fab.tick();
     let decisions = fab.open_decisions();
     assert_eq!(decisions.len(), 1);
@@ -205,13 +211,9 @@ fn an_assessment_whose_entry_waits_for_a_later_entry_changes_nothing() {
     output.assessment.as_mut().unwrap().tasks[0].after_entries = vec![2];
     fab.end(task, None, output);
     fab.tick();
-    assert_eq!(fab.failures(), 1);
     assert_eq!(objective(&fab, id).state, "unknown");
-    assert_eq!(
-        session::open_runs(&fab.store).unwrap().len(),
-        1,
-        "the run stays open"
-    );
+    assert_eq!(fab.starts(), 2, "the builder resumes with the reason");
+    assert!(fab.last_prompt().contains("not an earlier entry"));
 }
 
 #[test]

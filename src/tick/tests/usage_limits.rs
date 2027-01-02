@@ -54,6 +54,7 @@ fn a_run_at_the_usage_limit_waits_for_the_reset_and_resumes_with_the_same_reason
     // The retry ends as any run does.
     fab.end(task, None, Fab::report("No idea."));
     fab.tick();
+    fab.tick();
     assert_eq!(fab.open_decisions().len(), 1);
 }
 
