@@ -45,6 +45,12 @@ impl Layout {
         self.run(task, run).join("out")
     }
 
+    /// The copy of the bundle of a run of a task, which the tick makes, and which git fetches. The
+    /// builder cannot write it.
+    pub fn bundle(&self, task: i64) -> PathBuf {
+        self.task(task).join("change.bundle")
+    }
+
     /// The view of the fab that the builder of a task reads, which the runner makes again for each
     /// run: see [`crate::view`].
     pub fn view(&self, task: i64) -> PathBuf {
