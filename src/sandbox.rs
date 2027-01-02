@@ -74,15 +74,19 @@ pub struct Sandbox {
 }
 
 /// The script that runs in the sandbox: a merge of the branch of the task from the mirror, the
-/// agent, and then a bundle of the new commits, which the tick reads as data. Code can add commits
-/// to the branch on the forge, for example to update it from the default branch. If the merge
-/// fails, the prompt says so. Its arguments: the time limit, the agent, the model, the session
-/// flag, the session id, the prompt file, and the output directory.
+/// agent, and then a bundle of the commits that the default branch of the mirror does not have,
+/// which the tick reads as data. A clone lives for its whole task, and a fetch does not move
+/// `origin/HEAD`, so the script sets it to the default branch of the mirror in each run. Code can
+/// add commits to the branch on the forge, for example to update it from the default branch. If
+/// the merge fails, the prompt says so. Its arguments: the time limit, the agent, the model, the
+/// session flag, the session id, the prompt file, and the output directory.
 const INNER: &str = r#"
 branch=$(git branch --show-current)
 note=""
 if ! git fetch -q origin; then
   note="Code could not run \`git fetch origin\`. Fetch, and merge \`origin/$branch\` if it exists."
+elif ! git remote set-head origin --auto > /dev/null 2>&1; then
+  note="Code could not run \`git remote set-head origin --auto\`. Run it, so that \`origin/HEAD\` is the default branch, and merge \`origin/$branch\` if it exists."
 elif git rev-parse -q --verify "refs/remotes/origin/$branch" > /dev/null \
   && ! git merge -q --no-edit "origin/$branch" > /dev/null 2>&1; then
   git merge --abort 2> /dev/null
@@ -92,7 +96,7 @@ timeout "$1" "$2" -p --output-format stream-json --verbose --permission-mode byp
   --strict-mcp-config --model "$3" "$4" "$5" < <(if [[ -n "$note" ]]; then printf '%s\n\n' "$note"; fi; cat "$6")
 status=$?
 git -c core.hooksPath=/dev/null -c core.fsmonitor=false bundle create -q "$7/change.bundle" HEAD \
-  --not origin/main 2> /dev/null || rm -f "$7/change.bundle"
+  --not origin/HEAD 2> /dev/null || rm -f "$7/change.bundle"
 exit "$status"
 "#;
 
@@ -444,7 +448,7 @@ fn copy_charter(layout: &Layout, task: i64) -> Result<PathBuf> {
     let mut archive = Command::new("git")
         .arg("--git-dir")
         .arg(layout.mirror(project::FAB))
-        .args(["archive", "main", "charter"])
+        .args(["archive", "HEAD", "charter"])
         .stdout(std::process::Stdio::piped())
         .spawn()
         .context("cannot run git archive")?;
@@ -1087,7 +1091,7 @@ echo '{"type":"result","result":"Looked."}'
         exe.parent().and_then(Path::parent).unwrap().join("fab")
     }
 
-    /// A fab home with a mirror of a repository with one commit on main, and a sandbox with the
+    /// A fab home with a mirror of a repository with one commit on its default branch, trunk, and a sandbox with the
     /// fake agent `agent`. Gives the temporary directory, the sandbox, and the seed repository.
     fn setup(agent: &str) -> (tempfile::TempDir, Sandbox, PathBuf) {
         let root = tempfile::tempdir().unwrap();
@@ -1096,7 +1100,7 @@ echo '{"type":"result","result":"Looked."}'
         };
         let seed = root.path().join("seed");
         std::fs::create_dir_all(&seed).unwrap();
-        git(&seed, &["init", "-q", "-b", "main"]);
+        git(&seed, &["init", "-q", "-b", "trunk"]);
         std::fs::write(seed.join("README.md"), "seed\n").unwrap();
         git(&seed, &["add", "."]);
         git(&seed, &["commit", "-q", "-m", "seed"]);
@@ -1277,11 +1281,11 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $(cat "$FAB_CHARTER
         let fab_mirror = sandbox.layout.mirror(project::FAB);
         git(
             &seed,
-            &["push", "-q", &fab_mirror.to_string_lossy(), "main"],
+            &["push", "-q", &fab_mirror.to_string_lossy(), "trunk"],
         );
         let site = root.path().join("site");
         std::fs::create_dir_all(&site).unwrap();
-        git(&site, &["init", "-q", "-b", "main"]);
+        git(&site, &["init", "-q", "-b", "trunk"]);
         std::fs::write(site.join("site.md"), "site\n").unwrap();
         git(&site, &["add", "."]);
         git(&site, &["commit", "-q", "-m", "site"]);
@@ -1331,6 +1335,40 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $(cat "$FAB_CHARTER
             .unwrap();
         let (_, output) = wait(&sandbox, &second);
         assert_eq!(output.report, "README.md update.txt | Second.");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_run_in_an_old_clone_follows_the_default_branch_of_the_mirror() {
+        let (_root, sandbox, _seed) = setup(AGENT);
+        let first = run(1);
+        sandbox
+            .start(&first, &the_fab(), "an-id", false, "First.")
+            .unwrap();
+        wait(&sandbox, &first);
+        // The default branch on GitHub moves from trunk to release, and the tick moves the HEAD
+        // of the mirror.
+        let mirror = sandbox.layout.mirror("fab");
+        git(&mirror, &["branch", "-m", "trunk", "release"]);
+        let clone = sandbox.layout.checkout(7);
+        // A prune of the old branch in the clone, as `git fetch --prune` does.
+        git(&clone, &["update-ref", "-d", "refs/remotes/origin/trunk"]);
+        let second = run(2);
+        sandbox
+            .start(&second, &the_fab(), "an-id", true, "Second.")
+            .unwrap();
+        wait(&sandbox, &second);
+        let head = Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["symbolic-ref", "refs/remotes/origin/HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&head.stdout).trim(),
+            "refs/remotes/origin/release"
+        );
+        assert!(sandbox.layout.out(7, 2).join("change.bundle").exists());
     }
 
     #[test]
