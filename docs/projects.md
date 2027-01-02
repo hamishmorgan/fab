@@ -8,7 +8,8 @@ A task that names no project is in the project of its parent, or in the fab.
 The tick works on the repository of the project of each task.
 The builder clones that repository, the tick pushes the commits of the builder to it and opens the pull request there, and the gate reads the checks, the review, and the trust record of that repository.
 Each repository has a mirror in `$FAB_HOME`: `mirror.git` for the fab, and `mirrors/<name>.git` for each other project.
-The repository needs the checks `Checks` and `Review` on its pull requests, as the fab has, and a trust record `trust` on its default branch `main`.
+The repository needs the checks `Checks` and `Review` on its pull requests, as the fab has, and a trust record `trust` on its default branch.
+The tick reads the default branch of each repository from GitHub in each tick.
 The charter of the fab governs how the fab works on each project.
 The charter and the trust record of another project govern only the code of that project, and do not override the charter of the fab: the first prompt of the builder of another project says so, and gives it a read-only copy of the charter of the fab at `$FAB_CHARTER`.
 An error of the repository of another project, for example when GitHub cannot give it, stops only the tasks of that project.
