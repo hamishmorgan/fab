@@ -37,23 +37,11 @@ impl Drop for Server {
 
 /// Starts `fab ui` on a free port of 127.0.0.1, and gives the server and its address.
 fn start(mut command: Command) -> (Server, String) {
-    command
+    let mut child = command
         .args(["ui", "--addr", "127.0.0.1:0"])
-        .stdout(Stdio::piped());
-    // A binary that a test just wrote can be busy for a moment: a process that another test
-    // thread forks at the same time holds the file open for writing until it execs.
-    let begin = Instant::now();
-    let mut child = loop {
-        match command.spawn() {
-            Err(e)
-                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
-                    && begin.elapsed() < Duration::from_secs(10) =>
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            result => break result.unwrap(),
-        }
-    };
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let stdout = child.stdout.take().unwrap();
     let server = Server(child);
     // The command prints one JSON object, and then serves.
