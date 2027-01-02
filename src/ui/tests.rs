@@ -378,7 +378,7 @@ impl Fixture {
         std::fs::write(dir.join("prompt.md"), prompt).unwrap();
         std::fs::write(dir.join("transcript.jsonl"), transcript).unwrap();
         let usage = serde_json::json!({"cost_usd": 0.5, "turns": 3, "duration_ms": 9000});
-        session::end_run(&mut self.store, "fab", &run, Some(0), &usage, report).unwrap();
+        session::end_run(&mut self.store, "fab", &run, Some(0), &usage, &[], report).unwrap();
         (task, run.id)
     }
 }
@@ -516,6 +516,7 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
 mod accepted;
 mod decisions;
 mod forms;
+mod limits;
 mod merged;
 mod objectives;
 mod projects;

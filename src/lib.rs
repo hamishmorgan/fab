@@ -10,6 +10,7 @@ pub mod event;
 pub mod gate;
 pub mod github;
 pub mod layout;
+pub mod limits;
 pub mod objective;
 pub mod owner;
 pub mod pr_state;

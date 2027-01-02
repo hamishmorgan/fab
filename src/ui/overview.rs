@@ -1,12 +1,12 @@
 //! The overview: the status of the fab, which says whether the loop runs the tick, the open
-//! decisions, which block work, the running runs, the open tasks as a tree of parents and subtasks,
-//! with the state on GitHub of the pull request of each and what each waiting task waits for, the
-//! objectives that are not retired, the tasks that were done most recently, the newest events,
-//! and, for the owner, the forms that add an objective, add a project, and end the pause at the
-//! usage limit.
+//! decisions, which block work, the running runs, the newest state of each usage limit, the open
+//! tasks as a tree of parents and subtasks, with the state on GitHub of the pull request of each and
+//! what each waiting task waits for, the objectives that are not retired, the tasks that were done
+//! most recently, the newest events, and, for the owner, the forms that add an objective, add a
+//! project, and end the pause at the usage limit.
 
 use super::html::Html;
-use super::{Ui, forms, objective, parts};
+use super::{Ui, forms, limits, objective, parts};
 use crate::layout::Layout;
 use crate::pr_state;
 use crate::task::{self, Task};
@@ -60,6 +60,9 @@ pub fn page(ui: &Ui, store: &Store, owner: bool) -> Result<String> {
         }
         html.raw("</ul>\n");
     }
+
+    html.raw("<h2>Usage limits</h2>\n");
+    limits::table(&mut html, store)?;
 
     html.raw("<h2>Open tasks</h2>\n");
     // A subtask is under its parent. A subtask of a task that is not open is at the top.
