@@ -2,7 +2,7 @@
 
 Each task has a priority, a whole number.
 The tick takes the next step for the open tasks in the order of their priority: a higher number goes first, and tasks of the same priority go in the order of their ids, the oldest first.
-So a task with a higher priority gets a slot first, and merges first.
+So a task with a higher priority gets a free slot first, and, of the changes that are ready to merge in the same tick, merges first.
 A higher number is first, so that "a higher priority" means what it says.
 The default, 0, lets a task go before or after the default tasks with no change to them.
 
