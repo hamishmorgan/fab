@@ -238,8 +238,8 @@ enum RoutineCommand {
 
 #[derive(Subcommand)]
 enum ObjectiveCommand {
-    /// Add an objective, and a routine for each trigger, whose tasks assess it. Give at least one
-    /// trigger: --every, --event, or both.
+    /// Add an objective, and a routine that assesses it on a schedule. The tick also assesses it
+    /// again when its last assessment added tasks and they are all done or dropped.
     Add {
         #[arg(long)]
         title: String,
@@ -247,11 +247,8 @@ enum ObjectiveCommand {
         #[arg(long)]
         statement: String,
         /// Assess every this interval, such as 1d.
-        #[arg(long, value_parser = routine::parse_every, required_unless_present = "event")]
-        every: Option<u64>,
-        /// Assess once for each new event of this kind, for example pr.merged.
-        #[arg(long)]
-        event: Option<String>,
+        #[arg(long, value_parser = routine::parse_every)]
+        every: u64,
     },
     /// List the objectives, oldest first.
     List,
@@ -428,21 +425,13 @@ fn run(cli: Cli) -> Result<()> {
                 title,
                 statement,
                 every,
-                event,
-            } => {
-                let triggers: Vec<routine::Trigger> = every
-                    .map(routine::Trigger::Every)
-                    .into_iter()
-                    .chain(event.map(routine::Trigger::Event))
-                    .collect();
-                print(&objective::add(
-                    &mut store,
-                    actor()?,
-                    &title,
-                    &statement,
-                    &triggers,
-                )?)
-            }
+            } => print(&objective::add(
+                &mut store,
+                actor()?,
+                &title,
+                &statement,
+                every,
+            )?),
             ObjectiveCommand::List => print(&objective::list(&store)?),
             ObjectiveCommand::Show { id } => print(&objective::show(&store, id)?),
             ObjectiveCommand::Retire { id } => print(&objective::retire(&mut store, actor()?, id)?),
