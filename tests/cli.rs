@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// `fab` with the fab home `home` and the actor `tester`. It does not take the store or
 /// `FAB_READ_ONLY` from the environment, which has them when a builder runs the tests.
@@ -289,6 +289,7 @@ fn several_processes_can_write_at_the_same_time() {
         .map(|i| {
             fab_command(fab.home.path())
                 .args(["task", "add", "--title", &format!("Task {i}")])
+                .stdout(Stdio::null())
                 .spawn()
                 .unwrap()
         })
