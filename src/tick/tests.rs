@@ -5,6 +5,7 @@ use crate::gate::{Mergeable, Outcome};
 use crate::trust::Level;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Default)]
 struct FakeForge {
@@ -20,7 +21,10 @@ struct FakeForge {
     opened: RefCell<Vec<(String, String, String)>>,
     comments: RefCell<Vec<(i64, String)>>,
     updated: RefCell<Vec<i64>>,
+    /// The pull requests that the default branch on the forge has, in the order of their merge.
     merged: RefCell<Vec<(i64, String)>>,
+    /// The merged pull requests that the mirror has: a fetch brings it up to date with `merged`.
+    mirror: Rc<RefCell<Vec<(i64, String)>>>,
     review_requests: RefCell<Vec<i64>>,
     /// Each read of a pull request fails.
     break_pull_request: std::cell::Cell<bool>,
@@ -88,6 +92,10 @@ impl Forge for FakeForge {
         self.reruns.borrow_mut().push(head.into());
         Ok(())
     }
+    fn fetch(&self) -> Result<()> {
+        *self.mirror.borrow_mut() = self.merged.borrow().clone();
+        Ok(())
+    }
 }
 
 struct Started {
@@ -95,11 +103,15 @@ struct Started {
     task: i64,
     resume: bool,
     prompt: String,
+    /// The merged pull requests that the mirror had at the start, which the sandbox fetches.
+    main: Vec<(i64, String)>,
 }
 
 #[derive(Default)]
 struct FakeRunner {
     started: RefCell<Vec<Started>>,
+    /// The mirror of the forge.
+    mirror: Rc<RefCell<Vec<(i64, String)>>>,
     /// The runs that ended, with their results.
     ended: RefCell<HashMap<i64, (Option<i64>, Output)>>,
     /// The next start fails.
@@ -121,6 +133,7 @@ impl Runner for FakeRunner {
             task: run.task,
             resume,
             prompt: prompt.into(),
+            main: self.mirror.borrow().clone(),
         });
         Ok(())
     }
@@ -153,11 +166,16 @@ impl Fab {
     fn new() -> Fab {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("store.db")).unwrap();
+        let forge = FakeForge::default();
+        let runner = FakeRunner {
+            mirror: forge.mirror.clone(),
+            ..FakeRunner::default()
+        };
         Fab {
             _dir: dir,
             store,
-            forge: FakeForge::default(),
-            runner: FakeRunner::default(),
+            forge,
+            runner,
             slots: 2,
             now: 1_800_000_000,
         }
@@ -732,6 +750,28 @@ fn one_change_merges_in_each_tick() {
     fab.forge.prs.borrow_mut().insert(102, clean("h2"));
     fab.tick();
     assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+}
+
+#[test]
+fn a_run_after_a_merge_in_the_same_tick_sees_the_new_default_branch() {
+    let mut fab = Fab::new();
+    let one = fab.add("One");
+    let two = fab.add("Two");
+    fab.tick();
+    fab.end(one, Some("h1"), Fab::report("Done."));
+    fab.end(two, Some("h2"), Fab::report("Done."));
+    fab.tick();
+    fab.forge.prs.borrow_mut().insert(101, clean("h1"));
+    let mut conflict = clean("h2");
+    conflict.mergeable = Mergeable::Conflicting;
+    fab.forge.prs.borrow_mut().insert(102, conflict);
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+    let started = fab.runner.started.borrow();
+    let fix = started.last().unwrap();
+    assert_eq!(fix.task, two);
+    assert!(fix.prompt.contains("FixConflict"));
+    assert_eq!(fix.main, vec![(101, "h1".to_string())]);
 }
 
 #[test]

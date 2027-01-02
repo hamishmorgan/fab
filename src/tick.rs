@@ -38,6 +38,8 @@ pub trait Forge {
     fn feedback(&self, number: i64, step: &Step) -> Result<String>;
     /// Runs the review of the commit `head` again, after the review ended with an error.
     fn rerun_review(&self, head: &str) -> Result<()>;
+    /// Brings the mirror, which each sandbox fetches, up to date with the forge.
+    fn fetch(&self) -> Result<()>;
 }
 
 /// The result of an update of a pull request.
@@ -408,6 +410,8 @@ fn step(
                 forge.merge(pr, &head)?;
                 *merged = true;
                 record(store, id, "pr.merged", json!({"pr": pr, "head": head}))?;
+                // The runs that start later in this tick fetch the mirror, so it gets the merge.
+                forge.fetch()?;
             }
         }
     }
