@@ -3,11 +3,6 @@
 
 use super::*;
 
-/// A form body with the secret and the fields `fields`, which must need no encoding.
-fn form(fields: &str) -> String {
-    format!("secret={SECRET}&{fields}")
-}
-
 #[test]
 fn the_pages_give_the_priority_and_the_overview_takes_the_open_tasks_in_its_order() {
     let mut f = fixture();
