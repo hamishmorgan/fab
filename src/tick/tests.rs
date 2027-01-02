@@ -361,6 +361,10 @@ fn the_first_prompt_says_what_the_sandbox_hides() {
     assert!(!prompt.contains("Never read the transcripts of agent sessions"));
     assert!(prompt.contains("\"after\" (an array of the ids of existing tasks)"));
     assert!(prompt.contains("\"after_entries\" (an array of the positions of earlier entries"));
+    assert!(prompt.contains(
+        "The builder of a task that you add starts at once from the default branch, without the commits of this task."
+    ));
+    assert!(prompt.contains("give it \"after\" with the id of this task, 1."));
 }
 
 #[test]
@@ -1349,6 +1353,7 @@ fn the_first_prompt_of_an_assessment_asks_for_no_commits() {
     assert!(!prompt.contains("Never read the transcripts of agent sessions"));
     assert!(prompt.contains("\"after_entries\" (an array of the positions of earlier entries"));
     assert!(prompt.contains("$FAB_OUT/decision.json"));
+    assert!(!prompt.contains("without the commits of this task"));
 }
 
 #[test]
