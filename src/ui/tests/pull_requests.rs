@@ -81,3 +81,43 @@ fn the_task_page_and_the_overview_show_the_newest_state_of_the_pull_request() {
     task::done(&mut f.store, "fab", green).unwrap();
     assert!(!open_tasks(&f.page("/")).contains(waits));
 }
+
+#[test]
+fn the_task_page_shows_the_findings_of_the_newest_review_of_the_pull_request() {
+    let mut f = fixture();
+    let id = f.with_pr("Reviewed change", 12);
+    let review = |head: &str, text: &str| {
+        json!({"pr": 12, "head": head, "lenses": [
+            {"lens": "charter", "findings": [
+                {"blocking": true, "text": text},
+                {"blocking": false, "text": "`b.rs`: <a long word>."},
+            ]},
+            {"lens": "loss", "findings": []},
+            {"lens": "fewer-words", "findings": null},
+        ]})
+    };
+    for data in [
+        review("abc", "An older finding."),
+        review("def", "`a.rs:3`: The check is wrong."),
+    ] {
+        f.store
+            .change(|tx| event::record(tx, "fab", crate::findings::KIND, &task::subject(id), &data))
+            .unwrap();
+    }
+    let page = f.page(&format!("/tasks/{id}"));
+    let section = &page[at(&page, "<h2>Review</h2>")..];
+    at(section, "The review of def");
+    let charter = at(section, "charter: 2 findings, 1 blocking");
+    let blocking = at(
+        section,
+        "<strong>Blocking.</strong> `a.rs:3`: The check is wrong.",
+    );
+    at(section, "`b.rs`: &lt;a long word&gt;.");
+    at(section, "loss: no findings");
+    at(section, "fewer-words: the reviewer did not finish");
+    assert!(charter < blocking);
+    assert!(
+        !page.contains("An older finding."),
+        "only the newest review: {page}"
+    );
+}

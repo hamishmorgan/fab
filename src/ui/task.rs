@@ -1,11 +1,11 @@
 //! The page of a task: its role, who added it, its project, its body, its routine, its parent and
 //! subtasks, the tasks that it waits for and that wait for it, its decisions, its session, its pull
-//! request, its state on GitHub, the acceptance of its change by the owner, its runs, and, while
-//! it is open, the forms that change it.
+//! request, its state on GitHub, the acceptance of its change by the owner, the findings of the
+//! newest review of the pull request, its runs, and, while it is open, the forms that change it.
 
 use super::html::Html;
 use super::{Ui, forms, parts};
-use crate::{Store, acceptance, decision, pr_state, routine, session, task};
+use crate::{Store, acceptance, decision, findings, pr_state, routine, session, task};
 use anyhow::Result;
 
 /// The page of task `id`, or none if the task does not exist.
@@ -98,6 +98,10 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
         }
     }
 
+    if let Some(review) = findings::current(store, id)? {
+        self::review(&mut html, &review);
+    }
+
     html.raw("<h2>Runs</h2>\n");
     let runs = session::runs(store, id)?;
     html.raw("<table><tr><th>Run</th><th>Reason</th><th>Started</th><th>Ended</th><th>Exit status</th></tr>\n");
@@ -161,4 +165,37 @@ fn list(html: &mut Html, heading: &str, tasks: &[&task::Task]) {
         html.text(&format!(" ({})", t.state)).raw("</li>");
     }
     html.raw("</ul>\n");
+}
+
+/// A section with the findings of a review, for each lens.
+fn review(html: &mut Html, review: &findings::Review) {
+    html.raw("<h2>Review</h2>\n<p>")
+        .text(&format!("The review of {}.", review.head))
+        .raw("</p>\n");
+    for lens in &review.lenses {
+        let summary = match &lens.findings {
+            None => "the reviewer did not finish".to_string(),
+            Some(f) if f.is_empty() => "no findings".to_string(),
+            Some(f) => {
+                let blocking = f.iter().filter(|f| f.blocking).count();
+                let plural = if f.len() == 1 { "" } else { "s" };
+                format!("{} finding{plural}, {blocking} blocking", f.len())
+            }
+        };
+        html.raw("<h3>")
+            .text(&format!("{}: {summary}", lens.lens))
+            .raw("</h3>\n");
+        let Some(found) = lens.findings.as_ref().filter(|f| !f.is_empty()) else {
+            continue;
+        };
+        html.raw("<ul>");
+        for finding in found {
+            html.raw("<li class=\"text\">");
+            if finding.blocking {
+                html.raw("<strong>Blocking.</strong> ");
+            }
+            html.text(&finding.text).raw("</li>");
+        }
+        html.raw("</ul>\n");
+    }
 }
