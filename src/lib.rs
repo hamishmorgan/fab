@@ -23,6 +23,7 @@ pub mod sandbox;
 pub mod session;
 pub mod status;
 pub mod store;
+pub mod summary;
 pub mod task;
 pub mod tick;
 pub mod trust;

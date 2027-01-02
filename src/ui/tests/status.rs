@@ -1,19 +1,20 @@
-//! Tests of the status of the fab on the overview: the last tick, its error, and the pause at the
-//! usage limit.
+//! Tests of the status of the fab on the overview, after the summary: the last tick, its error,
+//! and the pause at the usage limit.
 
 use super::*;
 use crate::status;
 use serde_json::json;
 
 #[test]
-fn the_overview_shows_the_time_of_the_last_tick_first_and_no_warning_when_it_is_new() {
+fn the_overview_shows_the_time_of_the_last_tick_after_the_summary_and_no_warning_when_it_is_new() {
     let mut f = fixture();
     let task = f.task("A task", "", None);
     f.ask(task, "An open question?");
     status::ticked(&f.ui.layout, crate::now(), None).unwrap();
     let page = f.page("/");
     let tick = at(&page, "The last tick ended at ");
-    assert!(tick < at(&page, "An open question?"), "{page}");
+    assert!(at(&page, "<h2>Happening now</h2>") < tick, "{page}");
+    assert!(tick < at(&page, "<h2>Open decisions</h2>"), "{page}");
     assert!(!page.contains("class=\"alert\""), "{page}");
 }
 
