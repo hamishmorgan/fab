@@ -244,7 +244,9 @@ fn the_store_gives_a_schedule_to_an_objective_whose_only_routine_has_an_event_tr
         })
         .unwrap()
         .id;
-    // The store is at the version before the step that gives the schedule.
+    // The store is at the version before the step that gives the schedule, without the tables of
+    // the later steps.
+    store.conn().execute_batch("DROP TABLE ticks").unwrap();
     store.conn().pragma_update(None, "user_version", 7).unwrap();
     drop(store);
     let mut store = Store::open(&dir.path().join("store.db")).unwrap();

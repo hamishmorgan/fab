@@ -159,6 +159,17 @@ INSERT INTO events (actor, kind, subject, data)
 UPDATE routines SET every = 86400, event = NULL WHERE id IN (SELECT id FROM unscheduled);
 DROP TABLE unscheduled;
 "#,
+    r#"
+-- The end of the last tick, in one row that each tick replaces, so that a tick that does nothing
+-- adds no event.
+CREATE TABLE ticks (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  -- In seconds since 1970.
+  at INTEGER NOT NULL,
+  -- The error of the tick, or NULL when it succeeded.
+  error TEXT
+);
+"#,
 ];
 
 /// An open store.

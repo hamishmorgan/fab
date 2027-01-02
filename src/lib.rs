@@ -17,6 +17,7 @@ pub mod routine;
 pub mod run;
 pub mod sandbox;
 pub mod session;
+pub mod status;
 pub mod store;
 pub mod task;
 pub mod tick;
