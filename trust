@@ -8,6 +8,7 @@ CLAUDE.md                protected
 .githooks/*              protected
 checks/all.sh            protected
 factory/loop.sh          protected
+factory/*.service        protected
 checks/charter.sh        protected
 review/*                 protected
 src/*                    protected

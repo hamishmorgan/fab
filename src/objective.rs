@@ -53,17 +53,14 @@ pub struct Details {
 
 const COLUMNS: &str = "id, title, statement, met, reasons, assessed_at, retired_at, created_at";
 
-/// Adds an objective, and a routine for each trigger, whose tasks assess it.
+/// Adds an objective, and a routine that assesses it every `every` seconds.
 pub fn add(
     store: &mut Store,
     actor: &str,
     title: &str,
     statement: &str,
-    triggers: &[Trigger],
+    every: u64,
 ) -> Result<Objective> {
-    if triggers.is_empty() {
-        bail!("an objective needs a trigger for its assessment");
-    }
     store.change(|tx| {
         tx.execute(
             "INSERT INTO objectives (title, statement) VALUES (?1, ?2)",
@@ -72,12 +69,17 @@ pub fn add(
         let id = tx.last_insert_rowid();
         let data = json!({"title": title, "statement": statement});
         event::record(tx, actor, "objective.added", &subject(id), &data)?;
-        // An objective has no command that changes its statement, so its routines keep a copy.
+        // An objective has no command that changes its statement, so its routine keeps a copy.
         let task_title = format!("Assess objective {id}: {title}");
         let body = assessment_body(id, statement);
-        for trigger in triggers {
-            routine::insert(tx, actor, &task_title, &body, trigger, Some(id))?;
-        }
+        routine::insert(
+            tx,
+            actor,
+            &task_title,
+            &body,
+            &Trigger::Every(every),
+            Some(id),
+        )?;
         get_in(tx, id)
     })
 }
@@ -246,6 +248,49 @@ pub(crate) fn assess(
         event::record(tx, actor, "objective.assessed", &subject(objective), &data)?;
         Ok(added)
     })
+}
+
+/// The id of the event of the last assessment of an objective, when that assessment added tasks,
+/// they are all done or dropped, and no task assesses the objective after it. Then the objective
+/// needs a new assessment.
+pub(crate) fn work_is_done(tx: &Transaction, objective: i64) -> Result<Option<i64>> {
+    let last: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT id, data FROM events WHERE kind = 'objective.assessed' AND subject = ?1
+             ORDER BY id DESC LIMIT 1",
+            [subject(objective)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((event, data)) = last else {
+        return Ok(None);
+    };
+    let data: serde_json::Value = serde_json::from_str(&data)?;
+    let added: Vec<i64> = data["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_i64())
+        .collect();
+    let task = data["task"].as_i64().context("an assessment has no task")?;
+    let later: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks t JOIN routines r ON t.routine = r.id
+         WHERE r.objective = ?1 AND t.id > ?2)",
+        params![objective, task],
+        |row| row.get(0),
+    )?;
+    if added.is_empty() || later {
+        return Ok(None);
+    }
+    for id in added {
+        let state: String = tx.query_row("SELECT state FROM tasks WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })?;
+        if state == "open" {
+            return Ok(None);
+        }
+    }
+    Ok(Some(event))
 }
 
 /// The titles and ids of the open subtasks of the tasks that assess an objective.

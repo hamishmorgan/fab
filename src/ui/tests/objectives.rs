@@ -7,8 +7,7 @@ use crate::tick::NewTask;
 impl Fixture {
     /// Adds an objective that a daily routine assesses.
     pub(super) fn objective(&mut self, title: &str, statement: &str) -> i64 {
-        let every = routine::Trigger::Every(86400);
-        objective::add(&mut self.store, "tester", title, statement, &[every])
+        objective::add(&mut self.store, "tester", title, statement, 86400)
             .unwrap()
             .id
     }
@@ -72,7 +71,7 @@ fn the_overview_lists_the_objectives_unmet_then_unknown_then_met() {
     let retired = f.objective("Retired objective", "");
     f.assess(met, true, "", &[]);
     f.assess(unmet, false, "", &["Work"]);
-    objective::retire(&mut f.store, "tester", retired).unwrap();
+    objective::retire(&mut f.store, "owner", retired).unwrap();
     let page = f.page("/");
     let section = &page[at(&page, "<h2>Objectives</h2>")..];
     let section = &section[..at(section, "<h2>Done tasks</h2>")];
@@ -99,7 +98,7 @@ fn the_page_of_an_objective_has_its_statement_state_routines_assessments_and_tas
     let (first, added) = f.assess(id, false, "The tick has no test.", &["Test the tick"]);
     task::done(&mut f.store, "tester", added[0]).unwrap();
     let (second, _) = f.assess(id, true, "Each command has a test.", &[]);
-    objective::retire(&mut f.store, "tester", id).unwrap();
+    objective::retire(&mut f.store, "owner", id).unwrap();
     let details = objective::show(&f.store, id).unwrap();
 
     let page = f.page(&format!("/objectives/{id}"));
