@@ -274,7 +274,16 @@ fn a_task_whose_session_exists_but_has_no_next_step_asks_with_the_real_facts() {
     fab.tick();
     // The run ends outside the tick, so the task has a session, one run, and no pull request.
     let run = session::open_runs(&fab.store).unwrap().remove(0);
-    session::end_run(&mut fab.store, "fab", &run, Some(0), &json!(null), "Gone.").unwrap();
+    session::end_run(
+        &mut fab.store,
+        "fab",
+        &run,
+        Some(0),
+        &json!(null),
+        &[],
+        "Gone.",
+    )
+    .unwrap();
     fab.tick();
     assert_eq!(
         fab.starts(),
