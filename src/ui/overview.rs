@@ -5,6 +5,7 @@
 
 use super::html::Html;
 use super::{Ui, objective, parts};
+use crate::layout::Layout;
 use crate::pr_state;
 use crate::task::{self, Task};
 use crate::{Store, decision, event, session, status};
@@ -18,7 +19,7 @@ pub(super) const DONE: u32 = 10;
 
 pub fn page(ui: &Ui, store: &Store) -> Result<String> {
     let mut html = Html::new(&ui.token);
-    status(&mut html, store)?;
+    status(&mut html, store, &ui.layout)?;
     let tasks = task::list(store, task::States::All)?;
     let title = |id: i64| {
         tasks
@@ -152,8 +153,8 @@ fn tree(html: &mut Html, store: &Store, tasks: &[&Task], level: &[&Task]) -> Res
 
 /// The status of the fab: the end of the last tick, with a warning when it is old, its error, and
 /// the pause at the usage limit.
-fn status(html: &mut Html, store: &Store) -> Result<()> {
-    let status = status::get(store, crate::now())?;
+fn status(html: &mut Html, store: &Store, layout: &Layout) -> Result<()> {
+    let status = status::get(store, layout, crate::now())?;
     html.raw("<h2>Status</h2>\n");
     if let Some(until) = &status.limited_until {
         html.raw("<p class=\"alert\">The tick starts no runs until ")

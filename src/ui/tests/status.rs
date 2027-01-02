@@ -10,7 +10,7 @@ fn the_overview_shows_the_time_of_the_last_tick_first_and_no_warning_when_it_is_
     let mut f = fixture();
     let task = f.task("A task", "", None);
     f.ask(task, "An open question?");
-    status::ticked(&mut f.store, crate::now(), None).unwrap();
+    status::ticked(&f.ui.layout, crate::now(), None).unwrap();
     let page = f.page("/");
     let tick = at(&page, "The last tick ended at ");
     assert!(tick < at(&page, "An open question?"), "{page}");
@@ -19,11 +19,11 @@ fn the_overview_shows_the_time_of_the_last_tick_first_and_no_warning_when_it_is_
 
 #[test]
 fn the_overview_warns_when_no_tick_ran_or_the_last_tick_is_old() {
-    let mut f = fixture();
+    let f = fixture();
     let page = f.page("/");
     at(&page, "No tick has ended");
     at(&page, "No tick ended in the last 10 minutes");
-    status::ticked(&mut f.store, crate::now() - status::STALE - 60, None).unwrap();
+    status::ticked(&f.ui.layout, crate::now() - status::STALE - 60, None).unwrap();
     let page = f.page("/");
     at(&page, "The last tick ended at ");
     at(&page, "No tick ended in the last 10 minutes");
@@ -31,9 +31,9 @@ fn the_overview_warns_when_no_tick_ran_or_the_last_tick_is_old() {
 
 #[test]
 fn the_overview_shows_the_error_of_the_last_tick() {
-    let mut f = fixture();
+    let f = fixture();
     let error = format!("the forge <b>is down</b> for {TOKEN}");
-    status::ticked(&mut f.store, crate::now(), Some(&error)).unwrap();
+    status::ticked(&f.ui.layout, crate::now(), Some(&error)).unwrap();
     let page = f.page("/");
     at(&page, "The last tick failed");
     at(&page, "the forge &lt;b&gt;is down&lt;/b&gt;");
@@ -43,7 +43,7 @@ fn the_overview_shows_the_error_of_the_last_tick() {
 #[test]
 fn the_overview_shows_until_when_the_tick_starts_no_runs_because_of_the_usage_limit() {
     let mut f = fixture();
-    status::ticked(&mut f.store, crate::now(), None).unwrap();
+    status::ticked(&f.ui.layout, crate::now(), None).unwrap();
     let until = crate::now() + 3600;
     f.store
         .change(|tx| {

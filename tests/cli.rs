@@ -816,4 +816,5 @@ fn a_tick_that_fails_records_its_error_in_the_status() {
     let error = status["tick"]["error"].as_str().unwrap();
     assert!(err.contains(error), "{err} does not have {error}");
     assert!(status["tick"]["at"].as_str().unwrap().ends_with('Z'));
+    assert!(fab.home.path().join("state/last-tick").is_file());
 }

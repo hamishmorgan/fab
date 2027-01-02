@@ -1,13 +1,14 @@
 //! The status of the fab: whether the loop runs the tick, whether the last tick failed, and whether
-//! the tick starts no runs because of the usage limit. The command `fab` records the end of each
-//! tick in the one row of the table `ticks`, not as an event, so that a tick that does nothing adds
-//! no event. The status only reads the store, so a read-only fab gives it too. It does not say
-//! whether a run or a task goes well: their events say that.
+//! the tick starts no runs because of the usage limit. The command `fab` writes the end of each
+//! tick to the file [`Layout::last_tick`], which each tick replaces. The file is outside the store,
+//! so a tick that does nothing changes no record and adds no event. The status only reads, so a
+//! read-only fab gives it too. It does not say whether a run or a task goes well: their events say
+//! that.
 
+use crate::layout::Layout;
 use crate::{Store, tick};
-use anyhow::Result;
-use rusqlite::OptionalExtension;
-use serde::Serialize;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 
 /// The age of the last tick, in seconds, after which the loop probably does not run: ten pauses of
 /// the loop, which is longer than a build of the newest code and a tick.
@@ -34,33 +35,51 @@ pub struct Tick {
     pub error: Option<String>,
 }
 
-/// Records the end of a tick at `at`, in seconds since 1970, with its error, if it failed. It
-/// replaces the record of the tick before it, and records no event.
-pub fn ticked(store: &mut Store, at: u64, error: Option<&str>) -> Result<()> {
-    store.change(|tx| {
-        tx.execute(
-            "INSERT OR REPLACE INTO ticks (id, at, error) VALUES (1, ?1, ?2)",
-            rusqlite::params![i64::try_from(at)?, error],
-        )?;
-        Ok(())
-    })
+/// The content of the file of the last tick.
+#[derive(Serialize, Deserialize)]
+struct Ended {
+    /// In seconds since 1970.
+    at: u64,
+    error: Option<String>,
+}
+
+/// Writes the end of a tick at `at`, in seconds since 1970, with its error, if it failed, to the
+/// file of the last tick. A rename replaces the file, so that a reader never sees half of it.
+pub fn ticked(layout: &Layout, at: u64, error: Option<&str>) -> Result<()> {
+    let path = layout.last_tick();
+    let dir = path
+        .parent()
+        .context("the file of the last tick has no directory")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot make {}", dir.display()))?;
+    let new = path.with_extension("new");
+    let ended = Ended {
+        at,
+        error: error.map(str::to_string),
+    };
+    std::fs::write(&new, serde_json::to_string(&ended)?)
+        .with_context(|| format!("cannot write {}", new.display()))?;
+    std::fs::rename(&new, &path).with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(())
 }
 
 /// The status of the fab at `now`, in seconds since 1970.
-pub fn get(store: &Store, now: u64) -> Result<Status> {
-    let conn = store.conn();
-    let last: Option<(i64, Option<String>)> = conn
-        .query_row("SELECT at, error FROM ticks WHERE id = 1", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .optional()?;
+pub fn get(store: &Store, layout: &Layout, now: u64) -> Result<Status> {
+    let path = layout.last_tick();
+    let last: Option<Ended> = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(
+            serde_json::from_str(&text)
+                .with_context(|| format!("{} is not the end of a tick", path.display()))?,
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err).with_context(|| format!("cannot read {}", path.display())),
+    };
     let stale = last
         .as_ref()
-        .is_none_or(|(at, _)| now.saturating_sub(u64::try_from(*at).unwrap_or(0)) > STALE);
+        .is_none_or(|l| now.saturating_sub(l.at) > STALE);
     let tick = match last {
-        Some((at, error)) => Some(Tick {
-            at: time(store, u64::try_from(at)?)?,
-            error,
+        Some(l) => Some(Tick {
+            at: time(store, l.at)?,
+            error: l.error,
         }),
         None => None,
     };
@@ -94,10 +113,13 @@ mod tests {
     /// 2027-01-02T03:04:05Z.
     const NOW: u64 = 1_798_859_045;
 
-    fn store() -> (tempfile::TempDir, Store) {
+    fn fab() -> (tempfile::TempDir, Layout, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("store.db")).unwrap();
-        (dir, store)
+        let layout = Layout {
+            home: dir.path().to_path_buf(),
+        };
+        let store = Store::open(&layout.home.join("store.db")).unwrap();
+        (dir, layout, store)
     }
 
     fn limited(store: &mut Store, until: u64) {
@@ -110,8 +132,8 @@ mod tests {
 
     #[test]
     fn a_fab_with_no_tick_is_stale() {
-        let (_dir, store) = store();
-        let status = get(&store, NOW).unwrap();
+        let (_dir, layout, store) = fab();
+        let status = get(&store, &layout, NOW).unwrap();
         assert!(status.tick.is_none());
         assert!(status.stale);
         assert!(status.limited_until.is_none());
@@ -119,41 +141,67 @@ mod tests {
 
     #[test]
     fn the_status_has_the_time_of_the_last_tick_and_is_stale_only_after_a_while() {
-        let (_dir, mut store) = store();
-        ticked(&mut store, NOW - 60, None).unwrap();
-        let status = get(&store, NOW).unwrap();
+        let (_dir, layout, store) = fab();
+        ticked(&layout, NOW - 60, None).unwrap();
+        let status = get(&store, &layout, NOW).unwrap();
         let tick = status.tick.unwrap();
         assert_eq!(tick.at, "2027-01-02T03:03:05Z");
         assert!(tick.error.is_none());
         assert!(!status.stale);
-        assert!(get(&store, NOW - 60 + STALE + 1).unwrap().stale);
+        assert!(get(&store, &layout, NOW - 60 + STALE + 1).unwrap().stale);
     }
 
     #[test]
-    fn the_newest_tick_replaces_the_last_one_with_its_error_and_adds_no_event() {
-        let (_dir, mut store) = store();
-        ticked(&mut store, NOW - 120, None).unwrap();
-        ticked(&mut store, NOW, Some("the forge is down")).unwrap();
-        let tick = get(&store, NOW).unwrap().tick.unwrap();
+    fn the_newest_tick_replaces_the_last_one_with_its_error_outside_the_store() {
+        let (_dir, layout, store) = fab();
+        ticked(&layout, NOW - 120, None).unwrap();
+        ticked(&layout, NOW, Some("the forge is down")).unwrap();
+        let tick = get(&store, &layout, NOW).unwrap().tick.unwrap();
         assert_eq!(tick.at, "2027-01-02T03:04:05Z");
         assert_eq!(tick.error.as_deref(), Some("the forge is down"));
-        ticked(&mut store, NOW, None).unwrap();
-        assert!(get(&store, NOW).unwrap().tick.unwrap().error.is_none());
+        ticked(&layout, NOW, None).unwrap();
+        assert!(
+            get(&store, &layout, NOW)
+                .unwrap()
+                .tick
+                .unwrap()
+                .error
+                .is_none()
+        );
         let events = crate::event::list(&store, &crate::event::Filter::default()).unwrap();
         assert!(events.is_empty(), "{events:?}");
+        let state: Vec<_> = std::fs::read_dir(layout.home.join("state"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(state, ["last-tick"]);
+    }
+
+    #[test]
+    fn a_file_of_the_last_tick_that_is_not_json_is_an_error() {
+        let (_dir, layout, store) = fab();
+        ticked(&layout, NOW, None).unwrap();
+        std::fs::write(layout.last_tick(), "half").unwrap();
+        let err = format!("{:#}", get(&store, &layout, NOW).unwrap_err());
+        assert!(err.contains("is not the end of a tick"), "{err}");
     }
 
     #[test]
     fn the_status_has_the_end_of_the_pause_at_the_usage_limit_until_it_passes_or_a_resume() {
-        let (_dir, mut store) = store();
+        let (_dir, layout, mut store) = fab();
         limited(&mut store, NOW + 3600);
-        let status = get(&store, NOW).unwrap();
+        let status = get(&store, &layout, NOW).unwrap();
         assert_eq!(
             status.limited_until.as_deref(),
             Some("2027-01-02T04:04:05Z")
         );
-        assert!(get(&store, NOW + 3600).unwrap().limited_until.is_none());
+        assert!(
+            get(&store, &layout, NOW + 3600)
+                .unwrap()
+                .limited_until
+                .is_none()
+        );
         tick::resume(&mut store, "owner").unwrap();
-        assert!(get(&store, NOW).unwrap().limited_until.is_none());
+        assert!(get(&store, &layout, NOW).unwrap().limited_until.is_none());
     }
 }

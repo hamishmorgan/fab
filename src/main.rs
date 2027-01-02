@@ -514,7 +514,10 @@ fn run(cli: Cli) -> Result<()> {
                 ..Default::default()
             },
         )?),
-        Command::Status => print(&status::get(&store, fab::now())?),
+        Command::Status => {
+            let home = layout::default_home().context("set FAB_HOME or HOME")?;
+            print(&status::get(&store, &Layout { home }, fab::now())?)
+        }
         Command::Resume => {
             tick::resume(&mut store, actor()?)?;
             print(&event::list(
@@ -545,7 +548,9 @@ fn run(cli: Cli) -> Result<()> {
             // The status shows that the loop runs, also when the tick fails.
             let error = result.as_ref().err().map(|err| format!("{err:#}"));
             // The error of the tick comes first: it can be the cause of an error of the record.
-            let recorded = status::ticked(&mut store, fab::now(), error.as_deref());
+            let recorded = layout::default_home()
+                .context("set FAB_HOME or HOME")
+                .and_then(|home| status::ticked(&Layout { home }, fab::now(), error.as_deref()));
             result?;
             recorded?;
             let after = event::Filter {
