@@ -3,12 +3,13 @@
 //!
 //! The sandbox makes the host read-only. `/tmp`, `/home`, `/root`, `/run/user`, and the home of the
 //! user of the tick, where keys, tokens, and agent sockets are, are private, and show only the
-//! binds of the sandbox. Of the host,
-//! only the clone of the task, the home of the agent, and the output directory of the run are
-//! writable. The clone is of the mirror of the repository of the project of the task. The mirror is
-//! read-only, so that the run can fetch the branch of the task and the newest default branch. The
-//! builder of a task of another project also reads a copy of the charter of the fab, read-only, at
-//! `$FAB_CHARTER`. The builder gets no GitHub credentials. The network is open.
+//! binds of the sandbox. The sandbox shows the package of the agent at `/run/user/fab/agent`, not
+//! at its real path, which can be in a home. Of the host, only the clone of the task, the home of
+//! the agent, and the output directory of the run are writable. The clone is of the mirror of the
+//! repository of the project of the task. The mirror is read-only, so that the run can fetch the
+//! branch of the task and the newest default branch. The builder of a task of another project also
+//! reads a copy of the charter of the fab, read-only, at `$FAB_CHARTER`. The builder gets no GitHub
+//! credentials. The network is open.
 //!
 //! The sandbox has its own process ids. Its first process ends when the script in the sandbox ends,
 //! and when the script outside the sandbox ends, with `--die-with-parent`. The kernel then ends each
@@ -41,6 +42,12 @@ use std::process::Command;
 /// `/run/user`, so bubblewrap can make the directory.
 const FAB_BIN: &str = "/run/user/fab/bin";
 
+/// The directory of the package of the agent in the sandbox. It is outside the homes, because
+/// bubblewrap makes each directory of the path of a bind, and the directories of the real path,
+/// for example in the home of the user, where an installer can put the agent, would show that
+/// home. The sandbox mounts an empty tmpfs on `/run/user`, so bubblewrap can make the directory.
+const AGENT_PACKAGE: &str = "/run/user/fab/agent";
+
 /// The author of the commits of a builder: the GitHub account that the tick pushes as.
 pub struct Author {
     pub name: String,
@@ -51,7 +58,7 @@ pub struct Author {
 pub struct Sandbox {
     pub layout: Layout,
     /// The real path of the agent program. The sandbox hides home directories, and shows the
-    /// directory of the package of the agent.
+    /// directory of the package of the agent at `AGENT_PACKAGE`.
     pub agent: PathBuf,
     /// The real path of the command `fab`, which the sandbox shows on PATH, in `FAB_BIN`, to read
     /// the view of the run.
@@ -179,6 +186,7 @@ impl Runner for Sandbox {
             .and_then(Path::parent)
             .context("the agent has no package directory")?
             .to_path_buf();
+        let agent = Path::new(AGENT_PACKAGE).join(agent.strip_prefix(&package)?);
         let path = match std::env::var("PATH") {
             Ok(path) if !path.is_empty() => format!("{FAB_BIN}:{path}"),
             _ => FAB_BIN.to_string(),
@@ -253,7 +261,9 @@ impl Runner for Sandbox {
                     .into_iter()
                     .flatten(),
             )
-            .args(bind("--ro-bind", &package))
+            .arg("--ro-bind")
+            .arg(&package)
+            .arg(AGENT_PACKAGE)
             .arg("--ro-bind")
             .arg(&self.fab)
             .arg(format!("{FAB_BIN}/fab"))
@@ -277,7 +287,7 @@ impl Runner for Sandbox {
                 "inner",
             ])
             .arg(&self.timeout)
-            .arg(agent)
+            .arg(&agent)
             .arg(&self.model)
             .arg(flag)
             .arg(agent_session)
@@ -1027,13 +1037,14 @@ mod sandbox_tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    /// A fake agent: it fails if it can see the home of the user, or the command `fab` at its real
-    /// path, which can be in that home. Else it commits, adds a task, and gives a report in the
-    /// form of the real agent.
+    /// A fake agent: it fails if it can see the home of the user, or the command `fab` or its
+    /// package at their real paths, which can be in that home. Else it commits, adds a task, and
+    /// gives a report in the form of the real agent.
     const AGENT: &str = r#"#!/usr/bin/env bash
 cat > /dev/null
 if [[ -e "HOME_OF_USER" ]]; then echo '{"type":"result","result":"the home is visible"}'; exit 1; fi
 if [[ -e "REAL_FAB" ]]; then echo '{"type":"result","result":"fab is at its real path"}'; exit 1; fi
+if [[ -e "REAL_PACKAGE" ]]; then echo '{"type":"result","result":"the package is at its real path"}'; exit 1; fi
 echo change > change.txt
 git add change.txt
 git commit -q -m change
@@ -1099,7 +1110,10 @@ echo '{"type":"result","result":"Looked."}'
         let store = layout.home.join("store.db");
         let mut fab_store = crate::Store::open(&store).unwrap();
         crate::task::add(&mut fab_store, "tester", "One", "", None, &[]).unwrap();
-        let path = root.path().join("agent/bin/claude");
+        // The package of the agent is in the temporary directory, which the sandbox hides, as the
+        // sandbox hides the home of the user, where an installer can put the agent.
+        let package = root.path().join("agent");
+        let path = package.join("bin/claude");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         // A copy of the command fab in the temporary directory, which the sandbox hides, as the
         // sandbox hides the home of the user, where the command fab of the tick is.
@@ -1109,7 +1123,8 @@ echo '{"type":"result","result":"Looked."}'
         let user_home = std::env::var("HOME").unwrap();
         let agent = agent
             .replace("HOME_OF_USER", &user_home)
-            .replace("REAL_FAB", &fab.display().to_string());
+            .replace("REAL_FAB", &fab.display().to_string())
+            .replace("REAL_PACKAGE", &package.display().to_string());
         std::fs::write(&path, agent).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sandbox = Sandbox {
