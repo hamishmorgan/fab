@@ -1492,3 +1492,43 @@ fn an_update_that_is_not_needed_waits_and_records_no_update() {
     assert!(fab.open_decisions().is_empty());
     assert!(fab.forge.merged.borrow().is_empty());
 }
+
+#[test]
+fn an_update_that_stays_not_needed_for_the_same_head_goes_to_the_owner() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.behind = true);
+    fab.forge.refuse_updates.set(Some(Update::NotNeeded));
+    fab.tick();
+    fab.now += gate::STALE;
+    fab.tick();
+    assert!(fab.open_decisions().is_empty(), "the tick waits a while");
+    fab.now += 1;
+    fab.tick();
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert!(
+        open[0]
+            .question
+            .contains("update-branch finds nothing to merge")
+    );
+    assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn a_new_head_waits_again_for_an_update_that_is_not_needed() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.behind = true);
+    fab.forge.refuse_updates.set(Some(Update::NotNeeded));
+    fab.tick();
+    fab.now += gate::STALE;
+    fab.forge
+        .prs
+        .borrow_mut()
+        .entry(101)
+        .and_modify(|pr| pr.head = "h2".into());
+    fab.tick();
+    fab.now += 1;
+    fab.tick();
+    assert!(fab.open_decisions().is_empty());
+}
