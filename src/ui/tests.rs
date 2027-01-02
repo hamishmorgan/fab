@@ -518,4 +518,5 @@ mod forms;
 mod merged;
 mod objectives;
 mod projects;
+mod pull_requests;
 mod tasks;
