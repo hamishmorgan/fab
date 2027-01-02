@@ -156,3 +156,16 @@ pub fn pr_state(state: &State) -> String {
     });
     text
 }
+
+/// The acceptance of the owner, in words, for example "the owner merged commit abc on GitHub
+/// with 2 blocking findings".
+pub fn acceptance(a: &crate::acceptance::Acceptance) -> String {
+    let findings = match a.blocking {
+        Some(n) => format!("{n} blocking findings"),
+        None => "blocking findings".to_string(),
+    };
+    format!(
+        "the owner merged commit {} on GitHub with {findings}",
+        a.head
+    )
+}

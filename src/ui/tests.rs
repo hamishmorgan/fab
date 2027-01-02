@@ -513,6 +513,7 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
     at(&page, &format!("href=\"/tasks/{id}\""));
 }
 
+mod accepted;
 mod decisions;
 mod forms;
 mod limits;

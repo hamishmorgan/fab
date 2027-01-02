@@ -24,6 +24,10 @@
    A change to a protected path waits for a review on GitHub by the owner that approves its newest commit.
    A change that is behind its base branch gets the base branch from update-branch on GitHub first.
    When update-branch finds nothing to merge, but GitHub still says that the change is behind, the tick waits, and asks the owner when this lasts for an hour for the same commit.
+   The tick never merges a change whose review has blocking findings, and the fab writes no commit status.
+   The owner accepts such a change on GitHub: merge the pull request with the bypass of the ruleset, which only an admin of the repository has, so no agent or bot of the fab can.
+   When the tick finds a pull request merged, and the review of its merged commit failed, it records the event `pr.accepted`, with the pull request in `pr`, the commit in `head`, and the number of blocking findings in `blocking`, besides the event `pr.ended` of each merge that it finds.
+   `fab task show` gives the newest acceptance of the task in `accepted`, and the UI shows it on the page of the task and on the page of the merged changes.
 5. The tick reads the state of an open pull request on GitHub when it takes the next step for its task, and records each change of that state, not each read, as the event `pr.state`: the result of the checks, the result of the review, with the number of blocking findings when the review failed, and, for a change to a protected path, the approval of the owner for the newest commit in `approval`.
    It is `approved`, `waits` when the change waits for the approval and for nothing else, or `needed` when other steps come first.
    `fab task show` gives the newest state of the pull request of the task in `pull_request`.

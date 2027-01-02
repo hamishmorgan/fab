@@ -11,7 +11,7 @@
 use crate::gate::{self, Step};
 use crate::project::{self, Project};
 use crate::session::{self, Field, Run};
-use crate::{Store, decision, event, objective, pr_state, routine, task};
+use crate::{Store, acceptance, decision, event, objective, pr_state, routine, task};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -406,6 +406,20 @@ fn step(
     }
     match step {
         Step::Merged => {
+            // The gate merges no change whose review failed, so the owner merged it on the
+            // forge with a bypass of the ruleset. The tick records the acceptance before the
+            // task is done: the tick takes no step for a done task, so an error or a stop before
+            // the task is done makes the next tick find the merge and record it again, and an
+            // acceptance is not lost. The readers take the newest acceptance.
+            if state.review == gate::Outcome::Failure {
+                let blocking = forge.blocking(pr, &head)?;
+                let acceptance = acceptance::Acceptance {
+                    pr,
+                    head: head.clone(),
+                    blocking,
+                };
+                acceptance::record(store, ACTOR, id, &acceptance)?;
+            }
             task::done(store, ACTOR, id)?;
             record(store, id, "pr.ended", json!({"pr": pr, "head": head}))?;
         }

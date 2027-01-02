@@ -4,7 +4,7 @@
 The overview shows the status first, as [the status of the fab](status.md) says.
 A page lists all decisions, newest first, with a filter for open, answered, or all decisions.
 The page of each decision shows its full text, who asked it, who answered it, its task, and the newest run of its task that started before the decision.
-A page lists the merged changes, newest first: for each, its task, its pull request, the total usage of the runs of its task, and whether it needed the owner, because its task asked a decision or waited for an approval of the owner on GitHub.
+A page lists the merged changes, newest first: for each, its task, its pull request, the total usage of the runs of its task, and whether it needed the owner, because its task asked a decision, waited for an approval of the owner on GitHub, or merged with the acceptance of the owner.
 The page derives these from the events.
 The pages of the tasks show the role of each task, `assessor` for a task from a routine of an objective and `builder` for the others, and the actor who added it.
 It listens on `127.0.0.1:7070`.
