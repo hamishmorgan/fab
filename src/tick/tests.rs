@@ -1395,3 +1395,41 @@ fn an_assessment_whose_entry_waits_for_a_later_entry_changes_nothing() {
         "the run stays open"
     );
 }
+
+#[test]
+fn the_owner_ends_the_pause_at_the_usage_limit_and_a_later_stop_pauses_again() {
+    let mut fab = Fab::new();
+    let one = fab.add("One");
+    let two = fab.add("Two");
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(one, None, limited(Some(fab.now + 5 * 3600)));
+    fab.end(two, None, limited(Some(fab.now + 5 * 3600)));
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    // The owner knows that the limit no longer holds, for example after a change of plan.
+    super::resume(&mut fab.store, "owner").unwrap();
+    fab.tick();
+    assert_eq!(fab.starts(), 4);
+    {
+        let started = fab.runner.started.borrow();
+        assert!(started[2].resume && started[3].resume);
+        assert!(started[2].prompt.contains("usage limit"));
+    }
+    let resumed = event::list(
+        &fab.store,
+        &event::Filter {
+            kind: Some("fab.resumed".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].actor, "owner");
+    // A stop at the limit after the resume pauses the tick again.
+    fab.end(one, None, limited(Some(fab.now + 3600)));
+    fab.tick();
+    fab.add("Three");
+    fab.tick();
+    assert_eq!(fab.starts(), 4);
+}
