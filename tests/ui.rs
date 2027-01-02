@@ -136,7 +136,14 @@ fn the_ui_runs_the_new_binary_when_its_file_changes() {
     // A directory in the target directory, where a test can run a program, unlike /tmp on some hosts.
     let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let exe = bin.path().join("fab");
-    std::fs::copy(env!("CARGO_BIN_EXE_fab"), &exe).unwrap();
+    // A child copies the binary: a process that another test forks while this process holds the
+    // file open for writing would keep the file busy, and its spawn would fail with ETXTBSY.
+    let copied = Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_fab"))
+        .arg(&exe)
+        .status()
+        .unwrap();
+    assert!(copied.success());
     let (_server, _) = start(fab_at(&exe, home.path()));
 
     // A build replaces the file, as cargo does: the new file is complete when it gets the name.
