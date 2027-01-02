@@ -5,7 +5,9 @@ use clap::{Parser, Subcommand};
 use fab::github::{GitHub, Repositories};
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
-use fab::{Store, decision, event, objective, project, routine, run, session, task, tick, wait};
+use fab::{
+    Store, decision, event, objective, project, routine, run, session, status, task, tick, wait,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -52,7 +54,9 @@ impl Command {
                 command,
                 ObjectiveCommand::List | ObjectiveCommand::Show { .. }
             ),
-            Command::Run(_) | Command::Events { .. } | Command::Ui { .. } => false,
+            Command::Run(_) | Command::Events { .. } | Command::Ui { .. } | Command::Status => {
+                false
+            }
             Command::Tick { .. } | Command::Resume => true,
         }
     }
@@ -88,6 +92,10 @@ enum Command {
         #[arg(long)]
         after: Option<i64>,
     },
+    /// Show whether the loop runs the tick: the time of the end of the last tick, its error if it
+    /// failed, whether it is older than ten minutes, and until when the tick starts no runs because
+    /// of the usage limit.
+    Status,
     /// End the pause at the usage limit now, for example after a change of plan, so that the next
     /// tick starts runs. A later stop at the usage limit pauses the tick again. Prints the event of
     /// the resume.
@@ -506,6 +514,10 @@ fn run(cli: Cli) -> Result<()> {
                 ..Default::default()
             },
         )?),
+        Command::Status => {
+            let home = layout::default_home().context("set FAB_HOME or HOME")?;
+            print(&status::get(&store, &Layout { home }, fab::now())?)
+        }
         Command::Resume => {
             tick::resume(&mut store, actor()?)?;
             print(&event::list(
@@ -528,49 +540,24 @@ fn run(cli: Cli) -> Result<()> {
                 ..Default::default()
             };
             let before = event::list(&store, &newest)?.last().map(|e| e.id);
-            let home = layout::default_home().context("set FAB_HOME or HOME")?;
-            let layout = Layout { home };
-            let fab = project::show(&store, project::FAB)?;
-            if let Some(repo) = repo.filter(|r| !r.eq_ignore_ascii_case(&fab.repository)) {
-                anyhow::bail!(
-                    "--repo is {repo}, but the repository of the project fab is {}",
-                    fab.repository
-                );
-            }
-            let owner = owner
-                .unwrap_or_else(|| fab.repository.split('/').next().unwrap_or_default().into());
-            // The forge of the fab is always up to date: its mirror gives the charter of the fab to
-            // the builders of the other projects.
-            let forge = GitHub::new(&fab, &owner, &layout)?;
-            let mut projects = Vec::new();
-            for t in task::list(&store, task::States::Open)? {
-                if t.project != project::FAB
-                    && !projects
-                        .iter()
-                        .any(|p: &project::Project| p.name == t.project)
-                {
-                    projects.push(project::show(&store, &t.project)?);
-                }
-            }
-            let author = forge.author()?;
-            let forges = Repositories::new(forge, &projects, &owner, &layout);
-            let runner = Sandbox {
-                layout,
-                agent: fab::sandbox::which("claude")?,
-                fab: std::env::current_exe()
-                    .and_then(|exe| exe.canonicalize())
-                    .context("cannot find the real path of the command fab")?,
-                store: path.clone(),
-                token: token()?,
-                model,
-                timeout,
-                author,
-            };
             let settings = tick::Settings {
                 slots,
                 now: fab::now(),
             };
-            tick::tick(&mut store, &forges, &runner, &settings)?;
+            let home = layout::default_home().context("set FAB_HOME or HOME")?;
+            let layout = Layout { home };
+            let result = run_tick(&mut store, &path, repo, owner, model, timeout, &settings);
+            // The status shows that the loop runs, also when the tick fails. `fab status` prints
+            // the error, so the file gets it without the token of the agent. With no token, the
+            // error cannot have it.
+            let error = result.as_ref().err().map(|err| {
+                let error = format!("{err:#}");
+                token().map_or_else(|_| error.clone(), |t| fab::sandbox::redact(&error, &t))
+            });
+            // The error of the tick comes first: it can be the cause of an error of the record.
+            let recorded = status::ticked(&layout, fab::now(), error.as_deref());
+            result?;
+            recorded?;
             let after = event::Filter {
                 after: before,
                 ..Default::default()
@@ -578,6 +565,58 @@ fn run(cli: Cli) -> Result<()> {
             print(&event::list(&store, &after)?)
         }
     }
+}
+
+/// Runs one tick on the repositories of the projects, with builders in sandboxes. `repo`, if
+/// given, must be the repository of the project fab.
+fn run_tick(
+    store: &mut Store,
+    path: &std::path::Path,
+    repo: Option<String>,
+    owner: Option<String>,
+    model: String,
+    timeout: String,
+    settings: &tick::Settings,
+) -> Result<()> {
+    let home = layout::default_home().context("set FAB_HOME or HOME")?;
+    let layout = Layout { home };
+    let fab = project::show(store, project::FAB)?;
+    if let Some(repo) = repo.filter(|r| !r.eq_ignore_ascii_case(&fab.repository)) {
+        anyhow::bail!(
+            "--repo is {repo}, but the repository of the project fab is {}",
+            fab.repository
+        );
+    }
+    let owner =
+        owner.unwrap_or_else(|| fab.repository.split('/').next().unwrap_or_default().into());
+    // The forge of the fab is always up to date: its mirror gives the charter of the fab to the
+    // builders of the other projects.
+    let forge = GitHub::new(&fab, &owner, &layout)?;
+    let mut projects = Vec::new();
+    for t in task::list(store, task::States::Open)? {
+        if t.project != project::FAB
+            && !projects
+                .iter()
+                .any(|p: &project::Project| p.name == t.project)
+        {
+            projects.push(project::show(store, &t.project)?);
+        }
+    }
+    let author = forge.author()?;
+    let forges = Repositories::new(forge, &projects, &owner, &layout);
+    let runner = Sandbox {
+        layout,
+        agent: fab::sandbox::which("claude")?,
+        fab: std::env::current_exe()
+            .and_then(|exe| exe.canonicalize())
+            .context("cannot find the real path of the command fab")?,
+        store: path.to_path_buf(),
+        token: token()?,
+        model,
+        timeout,
+        author,
+    };
+    tick::tick(store, &forges, &runner, settings)
 }
 
 fn default_store() -> Result<PathBuf> {

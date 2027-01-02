@@ -550,7 +550,7 @@ pub fn resume(store: &mut Store, actor: &str) -> Result<()> {
 /// waits after the runs that stopped at the usage limit. The limit is for the whole subscription,
 /// so a later stop with an earlier end does not end the wait of an earlier stop. The owner ends
 /// the waits of the stops before it with [`resume`].
-fn paused_until(store: &Store) -> Result<u64> {
+pub(crate) fn paused_until(store: &Store) -> Result<u64> {
     let resumed = event::Filter {
         kind: Some("fab.resumed".to_string()),
         limit: Some(1),

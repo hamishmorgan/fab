@@ -1,8 +1,8 @@
 //! The view of a run: what its builder reads of the history of the fab. The view is a directory
-//! with a copy of the store, `store.db`, and a copy of the runs of all tasks, in
-//! `tasks/<task>/runs/<run>`, as in the home of the fab. The runner makes it before the run
-//! starts, and the sandbox shows it read-only, so the builder reads the state at the start of its
-//! run.
+//! with a copy of the store, `store.db`, a copy of the file of the end of the last tick, in
+//! `state/last-tick`, and a copy of the runs of all tasks, in `tasks/<task>/runs/<run>`, as in the
+//! home of the fab. The runner makes it before the run starts, and the sandbox shows it read-only,
+//! so the builder reads the state at the start of its run.
 //!
 //! No file of the view, the store included, has the token of the agent. The view has no symbolic
 //! links, and no output directory of a run that has not ended, which its builder can still change.
@@ -26,6 +26,14 @@ pub fn make(layout: &Layout, store: &Path, token: &str, view: &Path) -> Result<(
     let seen = Layout {
         home: view.to_path_buf(),
     };
+    // The end of the last tick, so that `fab status` in the sandbox gives it.
+    if let Some(state) = layout.last_tick().parent().filter(|s| s.is_dir()) {
+        let to = seen.last_tick();
+        let to = to
+            .parent()
+            .expect("the file of the last tick has a directory");
+        copy(state, to, token, &|name| name == "last-tick")?;
+    }
     let tasks = layout.home.join("tasks");
     for task in std::fs::read_dir(&tasks).into_iter().flatten() {
         let Ok(task) = task?.file_name().to_string_lossy().parse::<i64>() else {
@@ -180,5 +188,19 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(task, ["runs"]);
+    }
+
+    #[test]
+    fn a_view_has_the_end_of_the_last_tick_without_the_token() {
+        let (root, layout) = setup();
+        let view = root.path().join("view");
+        make(&layout, &layout.home.join("store.db"), TOKEN, &view).unwrap();
+        let seen = Layout { home: view.clone() };
+        assert!(!seen.last_tick().exists());
+        crate::status::ticked(&layout, 60, Some(&format!("a {TOKEN} b"))).unwrap();
+        make(&layout, &layout.home.join("store.db"), TOKEN, &view).unwrap();
+        let text = std::fs::read_to_string(seen.last_tick()).unwrap();
+        assert!(!text.contains(TOKEN), "{text}");
+        assert!(text.contains(REDACTED), "{text}");
     }
 }

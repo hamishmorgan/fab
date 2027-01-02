@@ -7,5 +7,6 @@
 - [Objectives](objectives.md)
 - [The command `fab`](command.md)
 - [Tasks](tasks.md)
+- [The status of the fab](status.md)
 - [The view of a run](view.md)
 - [The UI](ui.md)
