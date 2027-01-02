@@ -12,6 +12,10 @@ use crate::gate::{self, Step};
 use crate::project::{self, Project};
 use crate::session::{self, Field, Run};
 use crate::{Store, acceptance, decision, event, findings, objective, pr_state, routine, task};
+#[cfg(test)]
+use questions::drop_task;
+
+mod questions;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -244,10 +248,10 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
                 &report,
             )?;
         }
-        let question = format!(
-            "The tick fails for task {task} each time, with this error:\n\n{error}\n\nHow does the builder continue?"
-        );
-        decision::ask(store, ACTOR, task, &stuck(task, question))?;
+        let ended = run.map(|r| r.id);
+        decision::ask_with(store, ACTOR, task, false, |d| {
+            questions::failed(d, task, &error, ended)
+        })?;
     }
     Ok(())
 }
@@ -346,9 +350,19 @@ fn step(
         return Ok(());
     };
     let Some(pr) = session.pr else {
-        // No run, no open decision, and no pull request: a start failed. The owner decides.
-        let question = "The builder has no pull request and no run, for example because its start failed. How does the builder continue?";
-        decision::ask(store, ACTOR, id, &stuck(id, question.to_string()))?;
+        // No run, no open decision, and no pull request: a start failed. The tick starts the
+        // builder again, up to a limit, so that a cause that repeats reaches the owner.
+        let runs = session::runs(store, id)?.len();
+        if !runner.has_session(id, &session.agent_session) && runs < STARTS {
+            if *busy < settings.slots {
+                begin(store, runner, &session, &task, "start", "")?;
+                *busy += 1;
+            }
+            return Ok(());
+        }
+        let last = last_report(store, id)?;
+        let last = last.as_ref().map(|(run, report)| (*run, report.as_str()));
+        decision::ask_with(store, ACTOR, id, false, |d| questions::no_step(d, id, last))?;
         return Ok(());
     };
     let forge = forge_of(store, forges, id)?;
@@ -430,16 +444,10 @@ fn step(
             // Anyone with access to the forge can close a pull request, and only the owner
             // drops a task. The next commits of the builder open a new pull request.
             session::forget_pr(store, ACTOR, id)?;
-            let resume = "Write guidance: the builder resumes with the answer, and its next commits open a new pull request.";
-            let drop = drop_task(id);
-            let question = decision::Question {
-                question: format!(
-                    "Pull request #{pr} closed without a merge. How does task {id} continue?"
-                ),
-                options: vec![drop.clone(), resume.to_string()],
-                recommendation: Some(drop),
-            };
-            decision::ask(store, ACTOR, id, &question)?;
+            let repository = project_of(store, id)?.repository;
+            decision::ask_with(store, ACTOR, id, false, |d| {
+                questions::closed(d, id, &repository, pr)
+            })?;
         }
         // The tick replaced the step RerunReview above.
         Step::Wait(_) | Step::RerunReview => {}
@@ -450,10 +458,18 @@ fn step(
                 if !pushed_since_fed(store, id, pr, &head)?
                     && session.asked_head.as_deref() != Some(head.as_str())
                 {
-                    let question = format!(
-                        "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. How does the builder continue?"
-                    );
-                    decision::ask(store, ACTOR, id, &stuck(id, question))?;
+                    // The tick also looks again at the next tick before it asks.
+                    if !looked_again(store, id, &head)? {
+                        let data = json!({"pr": pr, "head": head});
+                        record(store, id, NO_NEW_COMMIT, data)?;
+                        return Ok(());
+                    }
+                    let repository = project_of(store, id)?.repository;
+                    let last = last_report(store, id)?;
+                    let last = last.as_ref().map(|(run, report)| (*run, report.as_str()));
+                    decision::ask_with(store, ACTOR, id, false, |d| {
+                        questions::same_head(d, id, &repository, pr, &step, &head, last)
+                    })?;
                     session::set(store, ACTOR, id, Field::AskedHead, &head)?;
                 }
             } else if *busy < settings.slots {
@@ -488,20 +504,15 @@ fn step(
                     )?;
                     if refused.is_some() {
                         // GitHub does not tell the owner, so the store does.
-                        let question = decision::Question {
-                            question: format!(
-                                "Pull request #{pr} changes protected paths, and waits for your review that approves commit {head}. GitHub refused to ask you for it, because the fab uses your account. How do you approve it? An answer here only closes this notice, and does not approve."
-                            ),
-                            options: vec![OWN_ACCOUNT.to_string(), drop_task(id)],
-                            recommendation: Some(OWN_ACCOUNT.to_string()),
-                        };
+                        let repository = project_of(store, id)?.repository;
+                        let question = questions::approval(id, &repository, pr, &head);
                         decision::notify(store, ACTOR, id, &question)?;
                     }
                 } else {
-                    let question = format!(
-                        "Pull request #{pr} waits for the owner: {why}. How does the builder continue?"
-                    );
-                    decision::ask(store, ACTOR, id, &stuck(id, question))?;
+                    let repository = project_of(store, id)?.repository;
+                    decision::ask_with(store, ACTOR, id, false, |d| {
+                        questions::owner(d, id, &repository, pr, &head, why)
+                    })?;
                 }
                 session::set(store, ACTOR, id, Field::AskedHead, &head)?;
             }
@@ -524,6 +535,10 @@ fn step(
 /// How long the tick waits after a run stopped at the usage limit, when the run gives no time
 /// of the reset, in seconds.
 const WAIT: u64 = 1800;
+
+/// The most starts of a builder whose agent session never started, before the tick asks the
+/// owner.
+const STARTS: usize = 3;
 
 /// The prompt that resumes a run that stopped at the usage limit.
 const LIMITED: &str = "Your last run stopped at the usage limit of the subscription, and the limit has \
@@ -677,24 +692,35 @@ const ASSESS_RESUME: &str = "Continue the assessment with this. Commit nothing, 
 $FAB_OUT/assessment.json, and stop. If your attempts do not narrow the problem, do not try more of the \
 same: write a decision to $FAB_OUT/decision.json, and stop. Your final message is your report.";
 
-/// The way to approve a protected change while the fab uses the account of the owner.
-const OWN_ACCOUNT: &str = "Give the fab a GitHub account of its own, so that the account FAB_OWNER can review \
-the pull request, and approve it on GitHub.";
+/// The kind of the event that the tick records when the builder got feedback and the pull
+/// request still has the same commit, so that it looks again at the next tick before it asks.
+const NO_NEW_COMMIT: &str = "pr.no_new_commit";
 
-/// The option, and the recommendation, to guide a builder that cannot go on alone.
-const GUIDE: &str = "Write guidance: the builder resumes with the answer.";
-
-fn drop_task(task: i64) -> String {
-    format!("Drop the task: run `fab task drop {task} --reason <why>`.")
+/// The tick already looked at the commit `head` of a task for a new commit after the start of
+/// the newest run.
+fn looked_again(store: &Store, task: i64, head: &str) -> Result<bool> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        ..Default::default()
+    };
+    Ok(event::list(store, &filter)?
+        .iter()
+        .rev()
+        .take_while(|e| e.kind != "run.started")
+        .any(|e| e.kind == NO_NEW_COMMIT && e.data["head"] == head))
 }
 
-/// A question about a builder that cannot go on alone.
-fn stuck(task: i64, question: String) -> decision::Question {
-    decision::Question {
-        question,
-        options: vec![GUIDE.to_string(), drop_task(task)],
-        recommendation: Some(GUIDE.to_string()),
-    }
+/// The newest run of a task that ended, and its report.
+fn last_report(store: &Store, task: i64) -> Result<Option<(i64, String)>> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        kind: Some("run.ended".to_string()),
+        ..Default::default()
+    };
+    Ok(event::list(store, &filter)?.last().and_then(|e| {
+        let report = e.data["report"].as_str().unwrap_or_default().to_string();
+        Some((e.data["run"].as_i64()?, report))
+    }))
 }
 
 fn reason(step: &Step) -> &'static str {
@@ -944,33 +970,22 @@ fn finish(
         )?;
     } else if let Some((objective, assessment)) = assessment {
         if !assessment.met && assessment.tasks.is_empty() {
-            let question = format!(
-                "Objective {objective} is unmet, and its assessment gives no tasks that meet it. The reasons:\n\n{}\n\nHow does the fab meet it?",
-                assessment.reasons
-            );
-            decision::ask(store, ACTOR, id, &stuck(id, question))?;
+            decision::ask_with(store, ACTOR, id, false, |d| {
+                questions::unmet(d, id, objective, &assessment.reasons)
+            })?;
         } else if !has_pr {
             // The assessment is the work of the task. Its tasks are open tasks of their own.
             task::done(store, ACTOR, id)?;
         }
     } else if !has_pr && added.is_empty() {
-        let question = format!(
-            "The builder made no commits (exit status {exit}). Its report:\n\n{}\n\nHow does the builder continue?",
-            output.report
-        );
-        decision::ask(store, ACTOR, id, &stuck(id, question))?;
+        decision::ask_with(store, ACTOR, id, false, |d| {
+            questions::no_commits(d, id, run.id, exit, &output.report)
+        })?;
     } else if !has_pr {
         // Only the owner drops a task, so the owner decides whether the new tasks replace it.
-        let drop = drop_task(id);
-        let question = decision::Question {
-            question: format!(
-                "The builder made no commits, and split task {id} into the tasks {added:?}. Its report:\n\n{}\n\nDo the new tasks replace task {id}?",
-                output.report
-            ),
-            options: vec![drop.clone(), GUIDE.to_string()],
-            recommendation: Some(drop),
-        };
-        decision::ask(store, ACTOR, id, &question)?;
+        decision::ask_with(store, ACTOR, id, false, |d| {
+            questions::split(d, id, &added, &output.report)
+        })?;
     }
     Ok(())
 }
@@ -997,11 +1012,15 @@ fn lost(store: &mut Store, run: &Run, output: &Output) -> Result<()> {
         &output.report,
     )?;
     if resumes_lost(store, run)? {
-        let question = format!(
-            "Run {} of task {id} was lost, as the run before it was: it ended with no exit status, for example because something outside the fab stopped it. Its report:\n\n{}\n\nHow does the builder continue?",
-            run.id, output.report
-        );
-        return decision::ask(store, ACTOR, id, &stuck(id, question)).map(|_| ());
+        let runs = session::runs(store, id)?;
+        let before = runs
+            .iter()
+            .rev()
+            .map(|r| r.id)
+            .find(|&r| r < run.id)
+            .unwrap_or(run.id);
+        let question = |d| questions::lost(d, id, before, run.id, &output.report);
+        return decision::ask_with(store, ACTOR, id, false, question).map(|_| ());
     }
     record(
         store,

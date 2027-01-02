@@ -38,7 +38,7 @@ pub struct Question {
 
 /// Asks a question for a task.
 pub fn ask(store: &mut Store, actor: &str, task: i64, question: &Question) -> Result<Decision> {
-    insert(store, actor, task, question, false)
+    insert(store, actor, task, false, |_| question.clone())
 }
 
 /// Asks the owner about something that the owner does outside the store. The answer of a notice
@@ -49,30 +49,51 @@ pub(crate) fn notify(
     task: i64,
     question: &Question,
 ) -> Result<Decision> {
-    insert(store, actor, task, question, true)
+    insert(store, actor, task, true, |_| question.clone())
+}
+
+/// Asks a question that `make` writes from the id of the new decision, so that the question can
+/// give the exact command that answers it. A notice holds no task, as [`notify`] says.
+pub(crate) fn ask_with(
+    store: &mut Store,
+    actor: &str,
+    task: i64,
+    notice: bool,
+    make: impl FnOnce(i64) -> Question,
+) -> Result<Decision> {
+    insert(store, actor, task, notice, make)
+}
+
+/// The command that answers decision `id`.
+pub(crate) fn answer_command(id: i64) -> String {
+    format!("fab decision answer {id} \"<your answer>\"")
 }
 
 fn insert(
     store: &mut Store,
     actor: &str,
     task: i64,
-    q: &Question,
     notice: bool,
+    make: impl FnOnce(i64) -> Question,
 ) -> Result<Decision> {
     store.change(|tx| {
         task::get_in(tx, task)?;
         tx.execute(
-            "INSERT INTO decisions (task, question, options, recommendation, notice)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO decisions (task, question, options, notice) VALUES (?1, '', '[]', ?2)",
+            params![task, notice],
+        )?;
+        let id = tx.last_insert_rowid();
+        let q = make(id);
+        tx.execute(
+            "UPDATE decisions SET question = ?2, options = ?3, recommendation = ?4 WHERE id = ?1",
             params![
-                task,
+                id,
                 q.question,
                 serde_json::to_string(&q.options)?,
-                q.recommendation,
-                notice
+                q.recommendation
             ],
         )?;
-        let decision = get_in(tx, tx.last_insert_rowid())?;
+        let decision = get_in(tx, id)?;
         event::record(
             tx,
             actor,
