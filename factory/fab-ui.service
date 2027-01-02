@@ -1,0 +1,10 @@
+[Unit]
+Description=The UI of the fab
+
+[Service]
+ExecStart=%h/.local/share/fab/repo/target/release/fab ui --repo hamishmorgan/fab
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
