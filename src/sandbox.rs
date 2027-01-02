@@ -7,6 +7,10 @@
 //! writable. The mirror is read-only, so that the run can fetch the branch of the task and the newest
 //! default branch. The builder gets no GitHub credentials. The network is open.
 //!
+//! The sandbox also hides the home of the fab, where the store and the runs are. It shows the
+//! [view](crate::view) of the run read-only instead, and the command `fab` of the tick on PATH, set
+//! to read the view and to refuse each change.
+//!
 //! A read-only socket still connects, so the sandbox also hides the sockets of Docker, Podman,
 //! and containerd. The host must not give the user of the tick access to other
 //! privileged sockets.
@@ -34,6 +38,11 @@ pub struct Sandbox {
     /// The real path of the agent program. The sandbox hides home directories, and shows the
     /// directory of the package of the agent.
     pub agent: PathBuf,
+    /// The real path of the command `fab`, which the sandbox shows on PATH, to read the view of
+    /// the run.
+    pub fab: PathBuf,
+    /// The store, which the view of each run copies.
+    pub store: PathBuf,
     /// The subscription token of the agent, from `claude setup-token`.
     pub token: String,
     pub model: String,
@@ -119,6 +128,8 @@ impl Runner for Sandbox {
         )?;
         let prompt_file = dir.join("prompt.md");
         std::fs::write(&prompt_file, prompt)?;
+        let view = self.layout.view(run.task);
+        crate::view::make(&self.layout, &self.store, &self.token, &view)?;
 
         let agent = &self.agent;
         let package = agent
@@ -126,15 +137,26 @@ impl Runner for Sandbox {
             .and_then(Path::parent)
             .context("the agent has no package directory")?
             .to_path_buf();
-        let path = std::env::var("PATH").unwrap_or_default();
+        let fab_dir = self
+            .fab
+            .parent()
+            .context("the command fab has no directory")?;
+        let path = match std::env::var("PATH") {
+            Ok(path) if !path.is_empty() => format!("{}:{path}", fab_dir.display()),
+            _ => fab_dir.display().to_string(),
+        };
         let flag = if resume { "--resume" } else { "--session-id" };
 
         // setsid -f starts the run in its own session, so the run lives on after the tick ends.
-        // The outer script records the process id and the exit status, which `state` reads.
+        // The outer script records the process id and the exit status, which `state` reads. It
+        // removes the view before it writes the exit status, so that it cannot remove the view of
+        // the next run.
         let outer = r#"
 echo $$ > "$RUN/pid"
 "$@" > "$RUN/transcript.jsonl" 2> "$RUN/agent.err"
-echo $? > "$RUN/exit"
+status=$?
+rm -rf "$FAB_HOME"
+echo $status > "$RUN/exit"
 "#;
         // The environment is new, and the token is only in it: arguments are visible to all users.
         let mut command = Command::new("setsid");
@@ -149,6 +171,10 @@ echo $? > "$RUN/exit"
             .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
             .env("CLAUDE_CODE_OAUTH_TOKEN", &self.token)
             .env("FAB_OUT", &out)
+            // The command fab reads the view, as the home of a fab, and changes nothing.
+            .env("FAB_HOME", &view)
+            .env("FAB_STORE", view.join("store.db"))
+            .env("FAB_READ_ONLY", "1")
             .args(["-f", "bash", "-c", outer, "run"])
             .args([
                 "bwrap",
@@ -187,7 +213,17 @@ echo $? > "$RUN/exit"
                     .into_iter()
                     .flatten(),
             )
+            // The home of the fab holds the store, and the runs with the token. The run reads only
+            // its view.
+            .args(
+                exposed(&self.layout.home)
+                    .map(|home| ["--tmpfs".to_string(), home.display().to_string()])
+                    .into_iter()
+                    .flatten(),
+            )
             .args(bind("--ro-bind", &package))
+            .args(bind("--ro-bind", &self.fab))
+            .args(bind("--ro-bind", &view))
             .args(bind("--ro-bind", &self.layout.mirror()))
             .args(bind("--bind", &clone))
             .args(bind("--bind", &home))
@@ -296,13 +332,16 @@ pub fn which(program: &str) -> Result<PathBuf> {
         .with_context(|| format!("cannot find the real path of {program}"))
 }
 
+/// The text that replaces the token of the agent.
+pub const REDACTED: &str = "[the token of the agent]";
+
 /// Removes the token of the agent from `text`. A token has only characters that JSON and HTML do
 /// not escape.
 pub fn redact(text: &str, token: &str) -> String {
     if token.is_empty() {
         text.to_string()
     } else {
-        text.replace(token, "[the token of the agent]")
+        text.replace(token, REDACTED)
     }
 }
 
@@ -529,6 +568,8 @@ mod tests {
                 home: root.path().to_path_buf(),
             },
             agent: PathBuf::new(),
+            fab: PathBuf::new(),
+            store: PathBuf::new(),
             token: String::new(),
             model: String::new(),
             timeout: String::new(),
@@ -644,6 +685,26 @@ prompt=$(head -n 1)
 echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
 "#;
 
+    /// A fake agent that reads the view of its run: it lists the tasks and the events, tries to add
+    /// a task, and reads the transcript of run 1 of task 3. It writes what it finds to
+    /// $FAB_OUT/look.txt.
+    const VIEW: &str = r#"#!/usr/bin/env bash
+cat > /dev/null
+{
+  fab task list
+  fab events
+  fab task add --title Two 2>&1
+  cat "$FAB_HOME/tasks/3/runs/1/transcript.jsonl"
+} > "$FAB_OUT/look.txt"
+echo '{"type":"result","result":"Looked."}'
+"#;
+
+    /// The command `fab` of this build, which `cargo test` builds next to the tests.
+    fn fab() -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.parent().and_then(Path::parent).unwrap().join("fab")
+    }
+
     /// A fab home with a mirror of a repository with one commit on main, and a sandbox with the
     /// fake agent `agent`. Gives the temporary directory, the sandbox, and the seed repository.
     fn setup(agent: &str) -> (tempfile::TempDir, Sandbox, PathBuf) {
@@ -664,6 +725,9 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
             .status()
             .unwrap();
         assert!(status.success());
+        let store = layout.home.join("store.db");
+        let mut fab_store = crate::Store::open(&store).unwrap();
+        crate::task::add(&mut fab_store, "tester", "One", "", None, &[]).unwrap();
         let path = root.path().join("agent/bin/claude");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let user_home = std::env::var("HOME").unwrap();
@@ -672,6 +736,8 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
         let sandbox = Sandbox {
             layout,
             agent: path.canonicalize().unwrap(),
+            fab: fab(),
+            store,
             token: "not a token".into(),
             model: "a-model".into(),
             timeout: "1m".into(),
@@ -798,5 +864,43 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $prompt\"}"
             std::fs::read_to_string(clone.join("README.md")).unwrap(),
             "clone\n"
         );
+    }
+
+    #[test]
+    #[ignore]
+    fn a_run_reads_a_view_of_the_store_and_the_runs_with_a_read_only_fab() {
+        let (_root, sandbox, _seed) = setup(VIEW);
+        let other = sandbox.layout.run(3, 1);
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(
+            other.join("transcript.jsonl"),
+            "The token is not a token.\n",
+        )
+        .unwrap();
+        // The token in the store: the body of a task, and its event.
+        let mut store = crate::Store::open(&sandbox.store).unwrap();
+        crate::task::add(&mut store, "tester", "Two", "not a token", None, &[]).unwrap();
+        drop(store);
+        let run = run(1);
+        sandbox.start(&run, "an-id", false, "Look.").unwrap();
+        let (exit, output) = wait(&sandbox, &run);
+        assert_eq!((exit, output.report.as_str()), (Some(0), "Looked."));
+        let look = std::fs::read_to_string(sandbox.layout.out(7, 1).join("look.txt")).unwrap();
+        assert!(look.contains("\"title\": \"One\""), "{look}");
+        assert!(look.contains("fab: the store is read-only"), "{look}");
+        assert!(
+            look.contains("The token is [the token of the agent]."),
+            "{look}"
+        );
+        assert!(!look.contains("not a token"), "{look}");
+        let store = crate::Store::open(&sandbox.store).unwrap();
+        assert_eq!(
+            crate::task::list(&store, crate::task::States::All)
+                .unwrap()
+                .len(),
+            2
+        );
+        // The run removes its view when it ends.
+        assert!(!sandbox.layout.view(7).exists());
     }
 }
