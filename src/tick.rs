@@ -395,12 +395,16 @@ fn step(
     }
     match step {
         Step::Merged => {
+            // The gate merges no change whose review failed, so the owner merged it on the
+            // forge with a bypass of the ruleset. The forge gives the count before the task is
+            // done, so that an error of the forge does not lose the acceptance.
+            let accepted = match state.review {
+                gate::Outcome::Failure => Some(forge.blocking(pr, &head)?),
+                _ => None,
+            };
             task::done(store, ACTOR, id)?;
             record(store, id, "pr.ended", json!({"pr": pr, "head": head}))?;
-            // The gate merges no change whose review failed, so the owner merged it on the
-            // forge with a bypass of the ruleset.
-            if state.review == gate::Outcome::Failure {
-                let blocking = forge.blocking(pr, &head)?;
+            if let Some(blocking) = accepted {
                 let acceptance = acceptance::Acceptance { pr, head, blocking };
                 acceptance::record(store, ACTOR, id, &acceptance)?;
             }
