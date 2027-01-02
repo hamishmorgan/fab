@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(tasks[1].after, vec![1]);
         assert_eq!(crate::decision::for_task(&store, 1).unwrap().len(), 1);
         assert_eq!(crate::session::runs(&store, 1).unwrap().len(), 1);
-        crate::task::drop(&mut store, "tester", 1, "Not needed.").unwrap();
+        crate::task::drop(&mut store, "owner", 1, "Not needed.").unwrap();
         // The foreign keys and the check of the state still hold.
         let conn = store.conn();
         assert!(

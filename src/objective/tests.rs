@@ -245,3 +245,20 @@ fn an_assessment_that_adds_no_tasks_gets_no_new_assessment_before_the_schedule()
     assert!(routine::fire(&mut store, T + DAY - 1).unwrap().is_empty());
     assert_eq!(routine::fire(&mut store, T + DAY).unwrap().len(), 1);
 }
+
+#[test]
+fn only_the_owner_retires_an_objective_with_an_open_task() {
+    let (_dir, mut store) = store();
+    let id = daily(&mut store);
+    let task = assessment_task(&mut store);
+    let err = retire(&mut store, "overseer", id).unwrap_err();
+    assert!(
+        err.to_string().contains("only the owner drops a task"),
+        "{err}"
+    );
+    // The refused retire changes nothing.
+    assert_eq!(task::show(&store, task).unwrap().task.state, "open");
+    assert!(show(&store, id).unwrap().objective.retired_at.is_none());
+    retire(&mut store, "owner", id).unwrap();
+    assert_eq!(task::show(&store, task).unwrap().task.state, "dropped");
+}

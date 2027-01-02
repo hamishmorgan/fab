@@ -56,6 +56,16 @@ impl Fab {
         assert!(!ok, "fab {args:?} succeeded: {out}");
         err
     }
+
+    /// Runs `fab` with the actor `owner`, expects success, and parses stdout as JSON.
+    fn owner_ok(&self, args: &[&str]) -> Value {
+        self.ok(&[&["--actor", "owner"], args].concat())
+    }
+
+    /// Runs `fab` with the actor `owner`, expects failure, and gives stderr.
+    fn owner_fails(&self, args: &[&str]) -> String {
+        self.fails(&[&["--actor", "owner"], args].concat())
+    }
 }
 
 fn ids(list: &Value) -> Vec<i64> {
@@ -168,7 +178,7 @@ fn a_decision_is_open_until_it_is_answered() {
     assert_eq!(ids(&fab.ok(&["decision", "list"])), vec![1]);
     assert_eq!(ids(&fab.ok(&["task", "show", "1"])["decisions"]), vec![1]);
 
-    let answered = fab.ok(&["decision", "answer", "1", "SQLite"]);
+    let answered = fab.owner_ok(&["decision", "answer", "1", "SQLite"]);
     assert_eq!(answered["answer"], "SQLite");
     assert!(answered["answered_at"].is_string());
     assert_eq!(ids(&fab.ok(&["decision", "list"])), Vec::<i64>::new());
@@ -181,9 +191,27 @@ fn a_decision_needs_a_task_and_has_one_answer() {
     fab.fails(&["decision", "ask", "--task", "9", "--question", "Why?"]);
     fab.ok(&["task", "add", "--title", "One"]);
     fab.ok(&["decision", "ask", "--task", "1", "--question", "Why?"]);
-    fab.ok(&["decision", "answer", "1", "Because."]);
-    fab.fails(&["decision", "answer", "1", "Again."]);
-    fab.fails(&["decision", "answer", "9", "No such decision."]);
+    fab.owner_ok(&["decision", "answer", "1", "Because."]);
+    fab.owner_fails(&["decision", "answer", "1", "Again."]);
+    fab.owner_fails(&["decision", "answer", "9", "No such decision."]);
+}
+
+#[test]
+fn only_the_owner_answers_a_decision_and_drops_a_task() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["decision", "ask", "--task", "1", "--question", "Why?"]);
+    let err = fab.fails(&["decision", "answer", "1", "Because."]);
+    assert!(err.contains("only the owner answers a decision"), "{err}");
+    let err = fab.fails(&["task", "drop", "1", "--reason", "Not needed."]);
+    assert!(err.contains("only the owner drops a task"), "{err}");
+    // A refused change records no event.
+    assert_eq!(fab.ok(&["events"]).as_array().unwrap().len(), 2);
+    assert_eq!(ids(&fab.ok(&["decision", "list"])), vec![1]);
+    assert_eq!(ids(&fab.ok(&["task", "list"])), vec![1]);
+
+    fab.owner_ok(&["decision", "answer", "1", "Because."]);
+    fab.owner_ok(&["task", "drop", "1", "--reason", "Not needed."]);
 }
 
 #[test]
@@ -191,7 +219,7 @@ fn each_change_records_an_event_with_its_actor() {
     let fab = Fab::new();
     fab.ok(&["task", "add", "--title", "One"]);
     fab.ok(&["decision", "ask", "--task", "1", "--question", "Why?"]);
-    fab.ok(&["decision", "answer", "1", "Because."]);
+    fab.owner_ok(&["decision", "answer", "1", "Because."]);
     fab.ok(&["task", "done", "1"]);
     // A command that fails changes nothing, so it records no event.
     fab.fails(&["task", "done", "1"]);
@@ -214,7 +242,7 @@ fn each_change_records_an_event_with_its_actor() {
         vec![
             ("task.added", "task/1", "tester"),
             ("decision.asked", "decision/1", "tester"),
-            ("decision.answered", "decision/1", "tester"),
+            ("decision.answered", "decision/1", "owner"),
             ("task.done", "task/1", "tester"),
         ]
     );
@@ -512,13 +540,13 @@ fn a_dropped_task_has_its_own_state_and_its_reason_in_its_event() {
     let fab = Fab::new();
     fab.ok(&["task", "add", "--title", "One"]);
     fab.ok(&["task", "add", "--title", "Two"]);
-    fab.fails(&["task", "drop", "1"]);
-    fab.fails(&["task", "drop", "1", "--reason", ""]);
-    let dropped = fab.ok(&["task", "drop", "1", "--reason", "Task 2 does its work."]);
+    fab.owner_fails(&["task", "drop", "1"]);
+    fab.owner_fails(&["task", "drop", "1", "--reason", ""]);
+    let dropped = fab.owner_ok(&["task", "drop", "1", "--reason", "Task 2 does its work."]);
     assert_eq!(dropped["state"], "dropped");
-    fab.fails(&["task", "drop", "1", "--reason", "Again."]);
+    fab.owner_fails(&["task", "drop", "1", "--reason", "Again."]);
     fab.fails(&["task", "done", "1"]);
-    fab.fails(&["task", "drop", "9", "--reason", "No such task."]);
+    fab.owner_fails(&["task", "drop", "9", "--reason", "No such task."]);
 
     assert_eq!(ids(&fab.ok(&["task", "list"])), vec![2]);
     assert_eq!(
@@ -534,7 +562,7 @@ fn a_dropped_task_has_its_own_state_and_its_reason_in_its_event() {
 
     let events = fab.ok(&["events", "--subject", "task/1"]);
     assert_eq!(events[1]["kind"], "task.dropped");
-    assert_eq!(events[1]["actor"], "tester");
+    assert_eq!(events[1]["actor"], "owner");
     assert_eq!(events[1]["data"]["reason"], "Task 2 does its work.");
     assert_eq!(events.as_array().unwrap().len(), 2);
 }
@@ -545,7 +573,7 @@ fn a_dropped_task_does_not_block_a_task_that_waits_for_it() {
     fab.ok(&["task", "add", "--title", "One"]);
     fab.ok(&["task", "add", "--title", "Two", "--after", "1"]);
     assert_eq!(fab.ok(&["task", "show", "2"])["task"]["waiting"], true);
-    fab.ok(&["task", "drop", "1", "--reason", "Not needed."]);
+    fab.owner_ok(&["task", "drop", "1", "--reason", "Not needed."]);
     assert_eq!(fab.ok(&["task", "show", "2"])["task"]["waiting"], false);
 }
 
