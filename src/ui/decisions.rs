@@ -87,36 +87,29 @@ pub fn list(ui: &Ui, store: &Store, state: Option<String>) -> Result<String> {
 
 /// The page of decision `id`, or none if the decision does not exist.
 pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<String>> {
-    let Some(d) = decision::get(store, id)? else {
+    if decision::get(store, id)?.is_none() {
         return Ok(None);
-    };
+    }
+    let details = decision::show(store, id)?;
+    let d = &details.decision;
     let title = task::show(store, d.task)?.task.title;
-    let events = event::list(
-        store,
-        &event::Filter {
-            subject: Some(decision::subject(id)),
-            ..Default::default()
-        },
-    )?;
-    let event = |kind: &str| events.iter().find(|e| e.kind == kind);
     let mut html = Html::new(&ui.token);
     html.raw("<p>For ");
     parts::task_link(&mut html, d.task, &title);
     html.raw(". ");
-    let asked = event("decision.asked");
-    if let Some(asked) = asked {
-        html.text(&format!("Asked by {}. ", asked.actor));
+    if let Some(actor) = &details.asked_by {
+        html.text(&format!("Asked by {actor}. "));
     }
-    if let Some(answered) = event("decision.answered") {
-        html.text(&format!("Answered by {}. ", answered.actor));
+    if let Some(actor) = &details.answered_by {
+        html.text(&format!("Answered by {actor}. "));
     }
     html.link(
         &format!("/events?subject={}", decision::subject(id)),
         "Events",
     )
     .raw("</p>\n");
-    if let Some(asked) = asked {
-        match run_before(store, d.task, asked.id)? {
+    if details.asked_by.is_some() {
+        match details.run {
             Some(run) => {
                 html.raw("<p>Run: ")
                     .link(&format!("/runs/{run}"), &format!("Run {run}"))
@@ -127,7 +120,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
             }
         }
     }
-    parts::decision(&mut html, &d);
+    parts::decision(&mut html, d);
     if d.answer.is_none() && forms::offer(&mut html, ui, owner) {
         html.raw("<h2>Answer</h2>\n");
         forms::start(&mut html, ui, &format!("/decisions/{id}/answer"));
@@ -137,18 +130,4 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
         );
     }
     Ok(Some(html.page(&format!("Decision {id}"))))
-}
-
-/// The newest run of `task` that started before the event with the id `before`.
-fn run_before(store: &Store, task: i64, before: i64) -> Result<Option<i64>> {
-    let started = event::Filter {
-        subject: Some(task::subject(task)),
-        kind: Some("run.started".into()),
-        before: Some(before),
-        limit: Some(1),
-        ..Default::default()
-    };
-    Ok(event::list(store, &started)?
-        .first()
-        .and_then(|e| e.data["run"].as_i64()))
 }

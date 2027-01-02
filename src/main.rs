@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use fab::github::{GitHub, Repositories};
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
-use fab::{Store, decision, event, objective, project, routine, task, tick, wait};
+use fab::{Store, decision, event, objective, project, routine, run, session, task, tick, wait};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -41,7 +41,10 @@ impl Command {
             Command::Project(command) => {
                 !matches!(command, ProjectCommand::List | ProjectCommand::Show { .. })
             }
-            Command::Decision(command) => !matches!(command, DecisionCommand::List { .. }),
+            Command::Decision(command) => !matches!(
+                command,
+                DecisionCommand::List { .. } | DecisionCommand::Show { .. }
+            ),
             Command::Routine(command) => {
                 !matches!(command, RoutineCommand::List | RoutineCommand::Show { .. })
             }
@@ -49,7 +52,7 @@ impl Command {
                 command,
                 ObjectiveCommand::List | ObjectiveCommand::Show { .. }
             ),
-            Command::Events { .. } | Command::Ui { .. } => false,
+            Command::Run(_) | Command::Events { .. } | Command::Ui { .. } => false,
             Command::Tick { .. } | Command::Resume => true,
         }
     }
@@ -63,7 +66,10 @@ enum Command {
     /// Add, list, and show projects: the repositories that the fab works on.
     #[command(subcommand)]
     Project(ProjectCommand),
-    /// Ask, list, and answer decisions.
+    /// List and show the runs of the builders.
+    #[command(subcommand)]
+    Run(RunCommand),
+    /// Ask, list, show, and answer decisions.
     #[command(subcommand)]
     Decision(DecisionCommand),
     /// Add, list, show, stop, and start routines: tasks that the tick adds on a schedule or on an
@@ -160,7 +166,7 @@ enum TaskCommand {
         #[arg(long, value_enum, default_value = "open")]
         state: task::States,
     },
-    /// Show a task and its decisions.
+    /// Show a task, its decisions, its session, and its runs.
     Show { id: i64 },
     /// Mark an open task as done: its work happened.
     Done { id: i64 },
@@ -264,6 +270,29 @@ enum ObjectiveCommand {
 }
 
 #[derive(Subcommand)]
+enum RunCommand {
+    /// List the runs, oldest first.
+    List {
+        /// Only the runs of this task.
+        #[arg(long)]
+        task: Option<i64>,
+    },
+    /// Show a run: its reason, its times, its exit status, its usage, and its report.
+    #[command(
+        after_help = "The prompt and the transcript have the token of the agent removed, so fab needs the token, as the tick does: in FAB_OAUTH_TOKEN, or in the line FAB_OAUTH_TOKEN= of ~/.config/fab/env. A read-only fab needs no token, because the view of a builder has none."
+    )]
+    Show {
+        id: i64,
+        /// Also give the text of the prompt.
+        #[arg(long)]
+        prompt: bool,
+        /// Also give the text of the transcript.
+        #[arg(long)]
+        transcript: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum DecisionCommand {
     /// Ask a question for a task.
     Ask {
@@ -283,6 +312,9 @@ enum DecisionCommand {
         #[arg(long)]
         all: bool,
     },
+    /// Show a decision, who asked it, who answered it, and the newest run of its task that started
+    /// before it.
+    Show { id: i64 },
     /// Answer an open decision. Only the owner answers a decision.
     Answer { id: i64, answer: String },
 }
@@ -402,8 +434,27 @@ fn run(cli: Cli) -> Result<()> {
                 },
             )?),
             DecisionCommand::List { all } => print(&decision::list(&store, all)?),
+            DecisionCommand::Show { id } => print(&decision::show(&store, id)?),
             DecisionCommand::Answer { id, answer } => {
                 print(&decision::answer(&mut store, actor()?, id, &answer)?)
+            }
+        },
+        Command::Run(command) => match command {
+            RunCommand::List { task } => print(&session::list_runs(&store, task)?),
+            RunCommand::Show {
+                id,
+                prompt,
+                transcript,
+            } => {
+                let files = run::Files { prompt, transcript };
+                // The view of a builder has no token, and the files of its runs have none.
+                let token = match token() {
+                    Ok(token) => token,
+                    Err(_) if cli.read_only || !(prompt || transcript) => String::new(),
+                    Err(err) => return Err(err),
+                };
+                let home = layout::default_home().context("set FAB_HOME or HOME")?;
+                print(&run::show(&store, &Layout { home }, id, files, &token)?)
             }
         },
         Command::Routine(command) => match command {
