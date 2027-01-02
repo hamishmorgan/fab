@@ -96,6 +96,13 @@ impl GitHub {
             .cloned())
     }
 
+    /// The default branch of the repository: the branch that `HEAD` of the mirror names.
+    fn base(&self) -> Result<String> {
+        Ok(git(&self.mirror, &["symbolic-ref", "--short", "HEAD"])?
+            .trim()
+            .to_string())
+    }
+
     fn view(&self, number: i64, fields: &str) -> Result<Value> {
         let n = number.to_string();
         let out = self.gh(&["pr", "view", &n, "--repo", &self.repo, "--json", fields])?;
@@ -179,7 +186,7 @@ impl Forge for GitHub {
         if git(mirror, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_err() {
             git(mirror, &["fetch", "-q", "--no-tags", "origin", &head])?;
         }
-        let level = level(mirror, &head)?;
+        let level = level(mirror, &self.base()?, &head)?;
         let reviews: Value = serde_json::from_str(&self.gh(&[
             "api",
             "--paginate",
@@ -244,7 +251,7 @@ impl Forge for GitHub {
         }
         // The repository is public, and CI finds a secret only after the push. The builder can
         // change the hooks of its clone, so code runs the check here.
-        no_secrets(mirror, &head)?;
+        no_secrets(mirror, &self.base()?, &head)?;
         git(
             mirror,
             &[
@@ -267,7 +274,7 @@ impl Forge for GitHub {
                 "--repo",
                 &self.repo,
                 "--base",
-                "main",
+                &self.base()?,
                 "--head",
                 branch,
                 "--title",
@@ -362,6 +369,13 @@ impl Forge for GitHub {
                 "+refs/heads/*:refs/heads/*",
             ],
         )?;
+        // A bare clone does not move its HEAD when the default branch on GitHub changes.
+        let remote = git(&self.mirror, &["ls-remote", "--symref", "origin", "HEAD"])?;
+        let head = remote
+            .lines()
+            .find_map(|l| l.strip_prefix("ref: ")?.strip_suffix("\tHEAD"))
+            .context("the repository gives no default branch")?;
+        git(&self.mirror, &["symbolic-ref", "HEAD", head])?;
         Ok(())
     }
 
@@ -409,10 +423,10 @@ impl Forge for GitHub {
                     "## The review found defects\n\nAn independent review found defects in your pull request. Fix each blocking finding. If you do not agree with a finding, write your reason in the change, where a reader of the code sees it. You can leave findings that do not block, and name them in your report.\n\n{review}"
                 ))
             }
-            _ => Ok(
-                "## The change conflicts\n\nYour branch conflicts with the default branch. Run `git fetch origin`, rebase onto origin/main, and resolve the conflicts so that the change still does what the task asks."
-                    .to_string(),
-            ),
+            _ => Ok(format!(
+                "## The change conflicts\n\nYour branch conflicts with the default branch. Run `git fetch origin`, rebase onto origin/{}, and resolve the conflicts so that the change still does what the task asks.",
+                self.base()?
+            )),
         }
     }
 }
@@ -460,10 +474,10 @@ fn approved(reviews: &Value, owner: &str, head: &str) -> Option<String> {
     (last["state"] == "APPROVED" && last["commit_id"] == head).then(|| head.to_string())
 }
 
-/// The trust level of the change from the default branch to `head`, in a repository that has
-/// both. The trust record comes from the default branch, so a change cannot weaken its own gate.
-fn level(repo: &Path, head: &str) -> Result<Level> {
-    let record = Record::parse(&git(repo, &["show", "main:trust"])?)?;
+/// The trust level of the change from the default branch `branch` to `head`, in a repository that
+/// has both. The trust record comes from the default branch, so a change cannot weaken its own gate.
+fn level(repo: &Path, branch: &str, head: &str) -> Result<Level> {
+    let record = Record::parse(&git(repo, &["show", &format!("{branch}:trust")])?)?;
     // Without rename detection, a rename counts at its old path and at its new path.
     let paths = git(
         repo,
@@ -471,18 +485,18 @@ fn level(repo: &Path, head: &str) -> Result<Level> {
             "diff",
             "--no-renames",
             "--name-only",
-            &format!("main...{head}"),
+            &format!("{branch}...{head}"),
         ],
     )?;
     Ok(record.level(paths.lines()))
 }
 
-/// Fails if the commits from the default branch to `head` have a secret, or if the check cannot
+/// Fails if the commits from the default branch `branch` to `head` have a secret, or if the check cannot
 /// run.
-fn no_secrets(repo: &Path, head: &str) -> Result<()> {
+fn no_secrets(repo: &Path, branch: &str, head: &str) -> Result<()> {
     let scan = Command::new("gitleaks")
         .args(["git", "--no-banner", "--redact", "--log-opts"])
-        .arg(format!("main..{head}"))
+        .arg(format!("{branch}..{head}"))
         .arg(repo)
         .output()
         .context("cannot run gitleaks")?;
@@ -687,11 +701,11 @@ mod tests {
     fn the_secret_check_finds_a_token_in_the_commits_of_a_branch() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        git(repo, &["init", "-q", "-b", "trunk"]).unwrap();
         commit(repo, &[("a.md", "a\n")], "seed");
         git(repo, &["checkout", "-q", "-b", "change"]).unwrap();
         let clean = commit(repo, &[("a.md", "b\n")], "clean");
-        no_secrets(repo, &clean).unwrap();
+        no_secrets(repo, "trunk", &clean).unwrap();
         // A new random token in the form of GitHub, so that no token is in this file.
         let random = |_| std::fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();
         let token: String = (0..2)
@@ -703,14 +717,15 @@ mod tests {
             &[("b.toml", &format!("token = \"ghp_{}\"\n", &token[..36]))],
             "leak",
         );
-        assert!(no_secrets(repo, &leak).is_err());
+        assert!(no_secrets(repo, "trunk", &leak).is_err());
     }
 
     #[test]
-    fn the_level_of_a_change_counts_renames_at_both_paths_and_uses_the_record_of_main() {
+    fn the_level_of_a_change_counts_renames_at_both_paths_and_uses_the_record_of_the_default_branch()
+     {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        git(repo, &["init", "-q", "-b", "trunk"]).unwrap();
         commit(
             repo,
             &[
@@ -722,25 +737,54 @@ mod tests {
         );
         git(repo, &["checkout", "-q", "-b", "change"]).unwrap();
         let doc = commit(repo, &[("a.md", "b\n")], "doc");
-        assert_eq!(level(repo, &doc).unwrap(), Level::Standard);
+        assert_eq!(level(repo, "trunk", &doc).unwrap(), Level::Standard);
         git(repo, &["mv", "gate.rs", "weak.rs"]).unwrap();
         let renamed = commit(repo, &[], "rename");
-        assert_eq!(level(repo, &renamed).unwrap(), Level::Protected);
+        assert_eq!(level(repo, "trunk", &renamed).unwrap(), Level::Protected);
         git(repo, &["checkout", "-q", &doc]).unwrap();
         let weakened = commit(repo, &[("trust", "")], "weaken");
         assert_eq!(
-            level(repo, &weakened).unwrap(),
+            level(repo, "trunk", &weakened).unwrap(),
             Level::Protected,
             "trust is in its own record"
         );
-        git(repo, &["checkout", "-q", "main"]).unwrap();
-        let ahead = commit(repo, &[("gate.rs", "new gate\n")], "main moves");
+        git(repo, &["checkout", "-q", "trunk"]).unwrap();
+        let ahead = commit(repo, &[("gate.rs", "new gate\n")], "trunk moves");
         assert_ne!(ahead, doc);
         assert_eq!(
-            level(repo, &doc).unwrap(),
+            level(repo, "trunk", &doc).unwrap(),
             Level::Standard,
             "only the changes of the branch count"
         );
+    }
+
+    #[test]
+    fn the_mirror_follows_the_default_branch_of_its_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin");
+        std::fs::create_dir(&origin).unwrap();
+        git(&origin, &["init", "-q", "-b", "trunk"]).unwrap();
+        commit(&origin, &[("a.md", "a\n")], "seed");
+        let layout = Layout {
+            home: dir.path().join("fab"),
+        };
+        let mirror = layout.mirror("fab");
+        run(Command::new("git")
+            .args(["clone", "-q", "--bare"])
+            .arg(&origin)
+            .arg(&mirror))
+        .unwrap();
+        let forge = GitHub {
+            repo: "o/r".into(),
+            mirror,
+            owner: "o".into(),
+            layout,
+        };
+        forge.fetch().unwrap();
+        assert_eq!(forge.base().unwrap(), "trunk");
+        git(&origin, &["checkout", "-q", "-b", "release"]).unwrap();
+        forge.fetch().unwrap();
+        assert_eq!(forge.base().unwrap(), "release", "the default branch moved");
     }
 
     #[test]
