@@ -47,8 +47,6 @@ pub enum Role {
 }
 
 impl Role {
-    const ALL: [Role; 3] = [Role::Builder, Role::Assessor, Role::Auditor];
-
     /// The name of the role in the store.
     pub fn name(self) -> &'static str {
         match self {
@@ -67,13 +65,14 @@ impl std::fmt::Display for Role {
 
 impl rusqlite::types::FromSql for Role {
     fn column_result(value: rusqlite::types::ValueRef) -> rusqlite::types::FromSqlResult<Self> {
-        let name = value.as_str()?;
-        Role::ALL
-            .into_iter()
-            .find(|r| r.name() == name)
-            .ok_or_else(|| {
-                rusqlite::types::FromSqlError::Other(format!("{name} is not a role").into())
-            })
+        match value.as_str()? {
+            "builder" => Ok(Role::Builder),
+            "assessor" => Ok(Role::Assessor),
+            "auditor" => Ok(Role::Auditor),
+            name => Err(rusqlite::types::FromSqlError::Other(
+                format!("{name} is not a role").into(),
+            )),
+        }
     }
 }
 
