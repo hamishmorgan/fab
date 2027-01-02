@@ -8,6 +8,7 @@
 mod decisions;
 mod events;
 mod html;
+mod merged;
 mod objective;
 mod overview;
 mod parts;
@@ -85,6 +86,9 @@ impl Ui {
         }
         if let Some(id) = id(path, "/decisions/") {
             return Ok(decisions::page(self, store, id)?.map(ok));
+        }
+        if path == "/merged" {
+            return Ok(Some(ok(merged::page(self, store)?)));
         }
         if path == "/routines" {
             return Ok(Some(ok(routine::list(self, store)?)));
