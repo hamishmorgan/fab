@@ -6,7 +6,7 @@ use super::*;
 const HEAD: &str = "abcdef1234";
 
 /// A review comment of [`HEAD`] with 2 findings, of which 1 blocks, and a reviewer that did not
-/// finish. The text of a finding can have more than one line.
+/// finish. The text of a finding can have more than one line, and a blank line.
 const COMMENT: &str = "<!-- fab-review: blocking -->
 ## Review of abcdef1: blocking
 
@@ -14,7 +14,8 @@ const COMMENT: &str = "<!-- fab-review: blocking -->
 
 - **Blocking.** `a.rs:3`: The check is wrong. Fix: Check it.
 - `b.rs`: A word is long.
-It has two lines. Fix: Use a short word.
+
+It has a blank line. Fix: Use a short word.
 
 ### loss: 0 finding(s), 0 blocking
 
@@ -32,10 +33,10 @@ fn findings() -> serde_json::Value {
         "lenses": [
             {"lens": "charter", "findings": [
                 {"blocking": true, "text": "`a.rs:3`: The check is wrong. Fix: Check it."},
-                {"blocking": false, "text": "`b.rs`: A word is long.\nIt has two lines. Fix: Use a short word."},
-            ]},
-            {"lens": "loss", "findings": []},
-            {"lens": "fewer-words", "findings": null},
+                {"blocking": false, "text": "`b.rs`: A word is long.\n\nIt has a blank line. Fix: Use a short word."},
+            ], "blocking": 1},
+            {"lens": "loss", "findings": [], "blocking": 0},
+            {"lens": "fewer-words", "findings": null, "blocking": null},
         ],
     })
 }
@@ -88,7 +89,7 @@ fn the_tick_records_the_findings_of_a_review_that_passed() {
     assert_eq!(
         fab.findings(task),
         vec![json!({"pr": 101, "head": HEAD, "lenses": [
-            {"lens": "charter", "findings": [{"blocking": false, "text": text}]},
+            {"lens": "charter", "findings": [{"blocking": false, "text": text}], "blocking": 0},
         ]})]
     );
 }

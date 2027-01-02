@@ -458,6 +458,7 @@ fn run_id(url: &str) -> &str {
         .unwrap_or_default()
 }
 
+/// The result of an update, from the result of `gh api` for `update-branch`.
 fn updated(result: Result<String>) -> Result<Update> {
     match result {
         Ok(_) => Ok(Update::Done),

@@ -91,9 +91,9 @@ fn the_task_page_shows_the_findings_of_the_newest_review_of_the_pull_request() {
             {"lens": "charter", "findings": [
                 {"blocking": true, "text": text},
                 {"blocking": false, "text": "`b.rs`: <a long word>."},
-            ]},
-            {"lens": "loss", "findings": []},
-            {"lens": "fewer-words", "findings": null},
+            ], "blocking": 1},
+            {"lens": "loss", "findings": [], "blocking": 0},
+            {"lens": "fewer-words", "findings": null, "blocking": null},
         ]})
     };
     for data in [

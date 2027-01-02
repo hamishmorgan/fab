@@ -33,8 +33,8 @@
    `fab task show` gives the newest state of the pull request of the task in `pull_request`.
    The UI shows it on the page of the task, and in the overview for each open task with a pull request, for example "checks passed, review passed, waits for the approval of the owner".
    When the review of the newest commit passes or fails, the tick also reads the review comment, and records its findings as the event `review.findings`, once for each commit: the pull request, the commit, and, for each lens, its findings, each with `blocking` and its text as the comment gives them.
-   A lens whose reviewer did not finish has `null` findings.
-   The number of blocking findings in `pr.state` comes from these findings.
+   Each lens also has `blocking`, the number of blocking findings that its heading in the comment gives, and a lens whose reviewer did not finish has `null` findings and `blocking`.
+   The number of blocking findings in `pr.state` is the sum of `blocking` of the lenses.
    `fab task show` gives the findings of the newest review of the pull request of the task in `review`, and the UI shows them on the page of the task.
    A reviewer runs in CI and does not read the store, so no finding of an earlier review reaches its prompt, as the decision independent review says.
 6. A question of a builder is a decision in the store too.

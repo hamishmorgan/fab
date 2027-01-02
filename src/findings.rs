@@ -30,6 +30,10 @@ pub struct Lens {
     pub lens: String,
     /// The findings, or none when the reviewer did not finish.
     pub findings: Option<Vec<Finding>>,
+    /// The number of blocking findings that the heading of the lens gives, or none when the
+    /// reviewer did not finish. A line of the text of a finding can look like a finding, so the
+    /// heading, not the findings, gives the number.
+    pub blocking: Option<u64>,
 }
 
 /// One finding, as the comment gives it.
@@ -41,20 +45,16 @@ pub struct Finding {
 }
 
 impl Review {
-    /// The number of blocking findings of all lenses.
+    /// The number of blocking findings of all lenses, as their headings give it.
     pub fn blocking(&self) -> u64 {
-        self.lenses
-            .iter()
-            .flat_map(|l| l.findings.iter().flatten())
-            .filter(|f| f.blocking)
-            .count() as u64
+        self.lenses.iter().filter_map(|l| l.blocking).sum()
     }
 }
 
 /// Records the findings of the review of the head of pull request `pr` of `task`, unless the
-/// store has them. `comment` gives the newest comment of the review workflow. It is called only
-/// when the review of the head passed or failed, and the store has no findings of it yet. Gives
-/// the findings of the review of the head, if the store has them.
+/// store has them, and gives them if the store has them now. `comment` gives the newest comment
+/// of the review workflow. The function reads the comment only when the review of the head passed
+/// or failed and the store has no findings of that head yet.
 pub fn record(
     store: &mut Store,
     actor: &str,
@@ -108,7 +108,7 @@ fn all(store: &Store, task: i64) -> Result<Vec<Review>> {
 /// `## Review of <commit>: <result>`, with the first 7 characters of the commit. For each lens,
 /// it has a line `### <lens>: <n> finding(s), <m> blocking`, or `### <lens>: the reviewer did
 /// not finish`. Each finding starts with `- `, and `- **Blocking.** ` for a blocking finding,
-/// and its text goes on to the next finding, lens, or blank line.
+/// and its text, with its blank lines, goes on to the next finding or lens.
 fn parse(body: &str, pr: i64, head: &str) -> Option<Review> {
     let commit = head.get(..7)?;
     let mut lines = body.lines();
@@ -116,16 +116,17 @@ fn parse(body: &str, pr: i64, head: &str) -> Option<Review> {
         .find(|l| l.starts_with("## Review of "))?
         .strip_prefix(&format!("## Review of {commit}: "))?;
     let mut lenses: Vec<Lens> = Vec::new();
-    // The finding whose text a line goes on with, if any.
-    let mut open = false;
     for line in lines {
         if let Some((lens, rest)) = line.strip_prefix("### ").and_then(|h| h.split_once(": ")) {
-            let counted = rest.ends_with(" blocking") && rest.contains(" finding(s), ");
+            let blocking = rest
+                .strip_suffix(" blocking")
+                .and_then(|r| r.rsplit_once(" finding(s), "))
+                .and_then(|(_, m)| m.parse().ok());
             lenses.push(Lens {
                 lens: lens.to_string(),
-                findings: counted.then(Vec::new),
+                findings: blocking.map(|_| Vec::new()),
+                blocking,
             });
-            open = false;
             continue;
         }
         let Some(findings) = lenses.last_mut().and_then(|l| l.findings.as_mut()) else {
@@ -137,13 +138,16 @@ fn parse(body: &str, pr: i64, head: &str) -> Option<Review> {
                 blocking: text.is_some(),
                 text: text.unwrap_or(item).to_string(),
             });
-            open = true;
-        } else if line.trim().is_empty() {
-            open = false;
-        } else if open && let Some(finding) = findings.last_mut() {
+        } else if let Some(finding) = findings.last_mut() {
             finding.text.push('\n');
             finding.text.push_str(line);
         }
+    }
+    for finding in lenses
+        .iter_mut()
+        .flat_map(|l| l.findings.iter_mut().flatten())
+    {
+        finding.text.truncate(finding.text.trim_end().len());
     }
     (!lenses.is_empty()).then(|| Review {
         pr,
@@ -188,5 +192,10 @@ mod tests {
         let unfinished =
             "<!-- fab-review: error -->\n## Review of abcdef1: error\n\nThe reviewer failed.\n";
         assert_eq!(parse(unfinished, 7, "abcdef1234"), None);
+        // The heading of a lens gives its number of blocking findings, also when a line of the text
+        // of a finding looks like a finding.
+        let lookalike = "## Review of abcdef1: clean\n\n### charter: 1 finding(s), 0 blocking\n\n\
+- `a.rs`: x\n\n- **Blocking.** y\n";
+        assert_eq!(parse(lookalike, 7, "abcdef1234").unwrap().blocking(), 0);
     }
 }

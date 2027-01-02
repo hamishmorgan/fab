@@ -177,8 +177,8 @@ fn review(html: &mut Html, review: &findings::Review) {
             None => "the reviewer did not finish".to_string(),
             Some(f) if f.is_empty() => "no findings".to_string(),
             Some(f) => {
-                let blocking = f.iter().filter(|f| f.blocking).count();
                 let plural = if f.len() == 1 { "" } else { "s" };
+                let blocking = lens.blocking.unwrap_or_default();
                 format!("{} finding{plural}, {blocking} blocking", f.len())
             }
         };
