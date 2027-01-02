@@ -95,7 +95,7 @@ Beads is an established tool that could replace the store. The fab does not use 
 | --- | --- |
 | `charter/` | The decisions of the fab. |
 | `trust` | The trust record: the trust level of each path. |
-| `factory/` | The loop, which runs the tick on a host. |
+| `factory/` | The loop, which runs the tick on a host, and the systemd user units that run the loop and the UI. |
 | `review/` | The review. |
 | `checks/` | The checks. |
 | `src/`, `Cargo.toml` | The library: the store and its only writer, the routines, the objectives, the trust record, the gate, the tick, and the UI. Also the command `fab`. |

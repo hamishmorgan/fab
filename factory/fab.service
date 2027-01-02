@@ -1,0 +1,14 @@
+# The loop of the fab, as a systemd user service. See README.md.
+[Unit]
+Description=The loop of the fab
+
+[Service]
+WorkingDirectory=%h/.local/share/fab/repo
+EnvironmentFile=%h/.config/fab/gh.env
+# A login shell puts nix on PATH, which the user manager does not.
+ExecStart=/bin/sh -lc 'exec nix develop --command factory/loop.sh'
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
