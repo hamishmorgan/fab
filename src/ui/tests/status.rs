@@ -56,3 +56,15 @@ fn the_overview_shows_until_when_the_tick_starts_no_runs_because_of_the_usage_li
     crate::tick::resume(&mut f.store, "owner").unwrap();
     assert!(!f.page("/").contains("starts no runs"));
 }
+
+#[test]
+fn a_file_of_the_last_tick_that_cannot_be_read_does_not_hide_the_rest_of_the_overview() {
+    let mut f = fixture();
+    let task = f.task("A task", "", None);
+    f.ask(task, "An open question?");
+    status::ticked(&f.ui.layout, crate::now(), None).unwrap();
+    std::fs::write(f.ui.layout.last_tick(), "half").unwrap();
+    let page = f.page("/");
+    at(&page, "is not the end of a tick");
+    at(&page, "An open question?");
+}

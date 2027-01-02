@@ -27,17 +27,12 @@ pub fn make(layout: &Layout, store: &Path, token: &str, view: &Path) -> Result<(
         home: view.to_path_buf(),
     };
     // The end of the last tick, so that `fab status` in the sandbox gives it.
-    let last_tick = layout.last_tick();
-    if last_tick.is_file() {
-        let bytes = std::fs::read(&last_tick)
-            .with_context(|| format!("cannot read {}", last_tick.display()))?;
-        let target = seen.last_tick();
-        std::fs::create_dir_all(
-            target
-                .parent()
-                .context("the file of the last tick has no directory")?,
-        )?;
-        std::fs::write(&target, redact(&bytes, token.as_bytes()))?;
+    if let Some(state) = layout.last_tick().parent().filter(|s| s.is_dir()) {
+        let to = seen.last_tick();
+        let to = to
+            .parent()
+            .expect("the file of the last tick has a directory");
+        copy(state, to, token, &|name| name == "last-tick")?;
     }
     let tasks = layout.home.join("tasks");
     for task in std::fs::read_dir(&tasks).into_iter().flatten() {

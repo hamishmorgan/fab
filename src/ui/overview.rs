@@ -154,8 +154,17 @@ fn tree(html: &mut Html, store: &Store, tasks: &[&Task], level: &[&Task]) -> Res
 /// The status of the fab: the end of the last tick, with a warning when it is old, its error, and
 /// the pause at the usage limit.
 fn status(html: &mut Html, store: &Store, layout: &Layout) -> Result<()> {
-    let status = status::get(store, layout, crate::now())?;
     html.raw("<h2>Status</h2>\n");
+    // A status that cannot be read does not hide the rest of the overview.
+    let status = match status::get(store, layout, crate::now()) {
+        Ok(status) => status,
+        Err(err) => {
+            html.raw("<p class=\"alert\">The status cannot be read:</p>\n<pre>")
+                .text(&format!("{err:#}"))
+                .raw("</pre>\n");
+            return Ok(());
+        }
+    };
     if let Some(until) = &status.limited_until {
         html.raw("<p class=\"alert\">The tick starts no runs until ")
             .text(until)
