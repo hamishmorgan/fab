@@ -60,38 +60,48 @@ fn a_protected_change_that_fails_its_checks_needs_the_approval_after_them() {
     );
 }
 
+/// A failed review of the commit `abcdef1234` with 2 blocking findings.
+const FAILED: &str = "<!-- fab-review: blocking -->\n## Review of abcdef1: blocking\n\n\
+### charter: 1 finding(s), 1 blocking\n\n- **Blocking.** `a.rs`: x Fix: y\n\n\
+### loss: 1 finding(s), 1 blocking\n\n- **Blocking.** `b.rs`: x Fix: y\n\n";
+
 #[test]
 fn the_state_of_a_failed_review_gives_its_blocking_findings_which_the_tick_reads_once() {
     let mut fab = Fab::new();
-    fab.forge.blocking.borrow_mut().insert("h1".into(), 2);
-    let task = fab.with_pr(|pr| pr.review = Outcome::Failure);
+    fab.forge.reviews.borrow_mut().insert(101, FAILED.into());
+    let task = fab.with_pr(|pr| {
+        pr.head = "abcdef1234".into();
+        pr.review = Outcome::Failure;
+    });
+    fab.forge.review_reads.borrow_mut().clear();
     fab.tick();
     fab.end(task, None, Fab::report("I disagree with the finding."));
     fab.tick();
     fab.tick();
-    let mut failed = state("h1", "success", "failure", json!(null));
+    let mut failed = state("abcdef1234", "success", "failure", json!(null));
     failed["blocking"] = json!(2);
     assert_eq!(fab.states(task).len(), 2);
     assert_eq!(fab.states(task).last(), Some(&failed));
-    assert_eq!(*fab.forge.blocking_reads.borrow(), vec!["h1".to_string()]);
+    assert_eq!(*fab.forge.review_reads.borrow(), vec![101]);
 }
 
 #[test]
 fn a_count_of_blocking_findings_that_the_forge_did_not_give_is_read_again() {
     let mut fab = Fab::new();
-    let task = fab.with_pr(|pr| pr.review = Outcome::Failure);
+    let task = fab.with_pr(|pr| {
+        pr.head = "abcdef1234".into();
+        pr.review = Outcome::Failure;
+    });
+    fab.forge.review_reads.borrow_mut().clear();
     fab.tick();
     // The comment of the review comes after the first read.
-    fab.forge.blocking.borrow_mut().insert("h1".into(), 2);
+    fab.forge.reviews.borrow_mut().insert(101, FAILED.into());
     fab.end(task, None, Fab::report("I disagree with the finding."));
     fab.tick();
     fab.tick();
-    let unknown = state("h1", "success", "failure", json!(null));
+    let unknown = state("abcdef1234", "success", "failure", json!(null));
     let mut counted = unknown.clone();
     counted["blocking"] = json!(2);
     assert_eq!(fab.states(task)[1..], [unknown, counted]);
-    assert_eq!(
-        *fab.forge.blocking_reads.borrow(),
-        vec!["h1".to_string(); 2]
-    );
+    assert_eq!(*fab.forge.review_reads.borrow(), vec![101; 2]);
 }

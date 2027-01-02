@@ -36,10 +36,10 @@ struct FakeForge {
     refuse_updates: std::cell::Cell<Option<Update>>,
     /// The heads whose review ran again.
     reruns: RefCell<Vec<String>>,
-    /// The number of blocking findings of the review of each head.
-    blocking: RefCell<HashMap<String, u64>>,
-    /// The heads whose number of blocking findings the tick read.
-    blocking_reads: RefCell<Vec<String>>,
+    /// The body of the newest comment of the review workflow on each pull request.
+    reviews: RefCell<HashMap<i64, String>>,
+    /// The pull requests whose review comment the tick read.
+    review_reads: RefCell<Vec<i64>>,
 }
 
 impl Forge for FakeForge {
@@ -98,9 +98,9 @@ impl Forge for FakeForge {
         self.reruns.borrow_mut().push(head.into());
         Ok(())
     }
-    fn blocking(&self, _number: i64, head: &str) -> Result<Option<u64>> {
-        self.blocking_reads.borrow_mut().push(head.into());
-        Ok(self.blocking.borrow().get(head).copied())
+    fn review_comment(&self, number: i64) -> Result<Option<String>> {
+        self.review_reads.borrow_mut().push(number);
+        Ok(self.reviews.borrow().get(&number).cloned())
     }
     fn fetch(&self) -> Result<()> {
         *self.mirror.borrow_mut() = self.merged.borrow().clone();
@@ -368,6 +368,7 @@ mod merges;
 mod output;
 mod projects;
 mod pull_request_states;
+mod review_findings;
 mod reviews;
 mod runs;
 mod usage_limits;

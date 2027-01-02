@@ -7,6 +7,7 @@
 pub mod acceptance;
 pub mod decision;
 pub mod event;
+pub mod findings;
 pub mod gate;
 pub mod github;
 pub mod layout;

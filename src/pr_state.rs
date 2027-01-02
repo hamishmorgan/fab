@@ -43,16 +43,15 @@ pub enum Approval {
 
 /// Records the state of pull request `pr` of `task`, as the forge gives it in `forge`, if it
 /// differs from the newest state that the store has. `blocking` gives the number of blocking
-/// findings of the review of the head. It is called only for a review that failed, and only
-/// when the rest of the state changed or the number is not known yet, so that the tick does not
-/// ask the forge on each tick.
+/// findings of the review of the head, if the store has its findings. The state gives it only for
+/// a review that failed.
 pub fn record(
     store: &mut Store,
     actor: &str,
     task: i64,
     pr: i64,
     forge: &gate::PullRequest,
-    blocking: impl FnOnce() -> Result<Option<u64>>,
+    blocking: Option<u64>,
 ) -> Result<()> {
     let approval = match forge.level {
         Level::Standard => None,
@@ -74,8 +73,8 @@ pub fn record(
     };
     let old = newest(store, task)?;
     // The review of one commit gives one number of blocking findings, so the rest of the state
-    // says whether the state changed. A number that the forge did not give yet, for example
-    // because the comment of the review was not there, is read again.
+    // says whether the state changed. A number that the store did not have yet, for example
+    // because the comment of the review was not there, is recorded when it comes.
     let same = old.as_ref().is_some_and(|old| {
         *old == State {
             blocking: old.blocking,
@@ -87,7 +86,7 @@ pub fn record(
         return Ok(());
     }
     if state.review == Outcome::Failure {
-        state.blocking = blocking()?;
+        state.blocking = blocking;
     }
     if same && state.blocking.is_none() {
         return Ok(());
