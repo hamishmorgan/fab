@@ -90,8 +90,13 @@ enum Command {
         /// default is the owner of the repository.
         #[arg(long, env = "FAB_OWNER")]
         owner: Option<String>,
-        /// The most builder runs at the same time.
-        #[arg(long, env = "FAB_SLOTS", default_value_t = 2)]
+        /// The most builder runs at the same time, from 2 to 4.
+        #[arg(
+            long,
+            env = "FAB_SLOTS",
+            default_value_t = 2,
+            value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(2..=4)
+        )]
         slots: usize,
         /// The model of the builders.
         #[arg(long, env = "FAB_BUILD_MODEL", default_value = "claude-opus-5-5")]
