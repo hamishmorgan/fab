@@ -68,3 +68,28 @@ fn the_gate_does_not_merge_a_change_whose_review_has_blocking_findings() {
     fab.tick();
     assert!(fab.forge.merged.borrow().is_empty());
 }
+
+#[test]
+fn the_acceptance_is_recorded_while_the_task_is_still_open() {
+    let mut fab = Fab::new();
+    fab.forge.blocking.borrow_mut().insert("h1".into(), 2);
+    let task = fab.with_pr(|pr| {
+        pr.merged = true;
+        pr.open = false;
+        pr.review = Outcome::Failure;
+    });
+    fab.tick();
+    // Each write is its own transaction, so a stop of the tick between them keeps the earlier
+    // ones. The task is done last: a stop before it makes the next tick find the merge again.
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        ..Default::default()
+    };
+    let kinds: Vec<String> = event::list(&fab.store, &filter)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .filter(|k| k == "pr.accepted" || k == "task.done")
+        .collect();
+    assert_eq!(kinds, vec!["pr.accepted", "task.done"]);
+}

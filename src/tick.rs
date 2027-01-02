@@ -396,18 +396,21 @@ fn step(
     match step {
         Step::Merged => {
             // The gate merges no change whose review failed, so the owner merged it on the
-            // forge with a bypass of the ruleset. The forge gives the count before the task is
-            // done, so that an error of the forge does not lose the acceptance.
-            let accepted = match state.review {
-                gate::Outcome::Failure => Some(forge.blocking(pr, &head)?),
-                _ => None,
-            };
-            task::done(store, ACTOR, id)?;
-            record(store, id, "pr.ended", json!({"pr": pr, "head": head}))?;
-            if let Some(blocking) = accepted {
-                let acceptance = acceptance::Acceptance { pr, head, blocking };
+            // forge with a bypass of the ruleset. The tick records the acceptance before the
+            // task is done: the tick takes no step for a done task, so an error or a stop before
+            // the task is done makes the next tick find the merge and record it again, and an
+            // acceptance is not lost. The readers take the newest acceptance.
+            if state.review == gate::Outcome::Failure {
+                let blocking = forge.blocking(pr, &head)?;
+                let acceptance = acceptance::Acceptance {
+                    pr,
+                    head: head.clone(),
+                    blocking,
+                };
                 acceptance::record(store, ACTOR, id, &acceptance)?;
             }
+            task::done(store, ACTOR, id)?;
+            record(store, id, "pr.ended", json!({"pr": pr, "head": head}))?;
         }
         Step::Closed => {
             // Anyone with access to the forge can close a pull request, and only the owner
