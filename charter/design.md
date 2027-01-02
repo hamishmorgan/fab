@@ -21,11 +21,10 @@ The store is the SQLite file of the fab. Each concept is a record in the store o
 Each agent of the fab has one role. Overseer agents, as [overseers](overseers.md) says, are not agents of the fab. The roles are:
 
 - A **builder** makes the change of a task, which merges as one pull request, on the branch of that task, and owns its pull request until it merges: it fixes the failed checks and the conflicts, and fixes each blocking finding or writes in the change its reason to disagree, as independent review says.
-- An **assessor** does an assessment, and commits nothing.
-- An **auditor** reviews the history of the fab since its last run: the tasks, the runs and their transcripts, the checks, the reviews, the decisions in the store, and the merges. It adds a task for each problem that it finds, and a decision in the store for each question that only the owner can answer.
+- An **assessor** does an assessment, and commits nothing. The fab has an objective that each problem in its history gets a task, so the assessments of that objective review the history of the fab: the tasks, the runs and their transcripts, the checks, the reviews, the decisions in the store, and the merges.
 - A **reviewer** checks one aspect of a change, without the conclusions of the builder, as [independent review](independent-review.md) says. It has only tools that read files.
 
-No agent of the fab changes an objective or writes the store directly. A builder, an assessor, and an auditor each run on one task, in a sandbox: its own checkout, with no credentials for the forge. Each reads the store and the runs with the command `fab`, which in the sandbox can only read, and adds tasks and decisions in the store only through the output of its run, which code checks and applies. When a task needs the checks, a review, or an answer, its run ends, and the task waits. Code resumes the session when the input comes.
+No agent of the fab changes an objective or writes the store directly. A builder and an assessor each run on one task, in a sandbox: its own checkout, with no credentials for the forge. Each reads the store and the runs with the command `fab`, which in the sandbox can only read, and adds tasks and decisions in the store only through the output of its run, which code checks and applies. When a task needs the checks, a review, or an answer, its run ends, and the task waits. Code resumes the session when the input comes.
 
 ### Components
 
