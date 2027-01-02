@@ -5,12 +5,13 @@
 //! A change merged when its task has the event `pr.merged`, which the tick records when it
 //! merges, or `pr.ended`, which the tick records when it finds the pull request merged. The
 //! change needed the owner when its task asked a decision, or waited for an approval of the
-//! owner on GitHub, which the event `pr.review_requested` records.
+//! owner on GitHub, which the event `pr.review_requested` records, or when the owner accepted it
+//! with blocking findings, which the event `pr.accepted` records.
 
 use super::html::Html;
 use super::{Ui, parts};
 use crate::event::{self, Event};
-use crate::{Store, task};
+use crate::{Store, acceptance, task};
 use anyhow::Result;
 use std::collections::HashSet;
 
@@ -34,6 +35,7 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
     let ended = kind("run.ended")?;
     let asked = kind("decision.asked")?;
     let approvals = kind("pr.review_requested")?;
+    let acceptances = kind(acceptance::KIND)?;
     let tasks = task::list(store, task::States::All)?;
     let mut html = Html::new(&ui.token);
     if merges.is_empty() {
@@ -67,7 +69,13 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
             .filter_map(|e| e.subject.strip_prefix("decision/")?.parse().ok())
             .collect();
         let approval = approvals.iter().any(|e| e.subject == merge.subject);
-        if decisions.is_empty() && !approval {
+        // The newest acceptance of the task, as the page of the task shows it.
+        let accepted = acceptances
+            .iter()
+            .rev()
+            .find(|e| e.subject == merge.subject)
+            .and_then(|e| serde_json::from_value::<acceptance::Acceptance>(e.data.clone()).ok());
+        if decisions.is_empty() && !approval && accepted.is_none() {
             html.raw("No");
         } else {
             html.raw("Yes:");
@@ -77,6 +85,9 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
             }
             if approval {
                 html.raw(" an approval of the owner on GitHub");
+            }
+            if let Some(a) = &accepted {
+                html.raw(" ").text(&parts::acceptance(a));
             }
         }
         html.raw("</td></tr>\n");

@@ -4,6 +4,7 @@
 //! Each change is one transaction that also records an [`event`]. The command `fab` calls this
 //! library.
 
+pub mod acceptance;
 pub mod decision;
 pub mod event;
 pub mod gate;
