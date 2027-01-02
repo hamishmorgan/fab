@@ -60,7 +60,8 @@ pub struct Sandbox {
 }
 
 /// The script that runs in the sandbox: a merge of the branch of the task from the mirror, the
-/// agent, and then a bundle of the new commits, which the tick reads as data. Code can add commits
+/// agent, and then a bundle of the commits that the default branch of the mirror, `origin/HEAD`, does
+/// not have, which the tick reads as data. Code can add commits
 /// to the branch on the forge, for example to update it from the default branch. If the merge
 /// fails, the prompt says so. Its arguments: the time limit, the agent, the model, the session
 /// flag, the session id, the prompt file, and the output directory.
@@ -78,7 +79,7 @@ timeout "$1" "$2" -p --output-format stream-json --verbose --permission-mode byp
   --strict-mcp-config --model "$3" "$4" "$5" < <(if [[ -n "$note" ]]; then printf '%s\n\n' "$note"; fi; cat "$6")
 status=$?
 git -c core.hooksPath=/dev/null -c core.fsmonitor=false bundle create -q "$7/change.bundle" HEAD \
-  --not origin/main 2> /dev/null || rm -f "$7/change.bundle"
+  --not origin/HEAD 2> /dev/null || rm -f "$7/change.bundle"
 exit "$status"
 "#;
 
@@ -429,7 +430,7 @@ fn copy_charter(layout: &Layout, task: i64) -> Result<PathBuf> {
     let mut archive = Command::new("git")
         .arg("--git-dir")
         .arg(layout.mirror(project::FAB))
-        .args(["archive", "main", "charter"])
+        .args(["archive", "HEAD", "charter"])
         .stdout(std::process::Stdio::piped())
         .spawn()
         .context("cannot run git archive")?;
@@ -1069,7 +1070,7 @@ echo '{"type":"result","result":"Looked."}'
         exe.parent().and_then(Path::parent).unwrap().join("fab")
     }
 
-    /// A fab home with a mirror of a repository with one commit on main, and a sandbox with the
+    /// A fab home with a mirror of a repository with one commit on its default branch, trunk, and a sandbox with the
     /// fake agent `agent`. Gives the temporary directory, the sandbox, and the seed repository.
     fn setup(agent: &str) -> (tempfile::TempDir, Sandbox, PathBuf) {
         let root = tempfile::tempdir().unwrap();
@@ -1078,7 +1079,7 @@ echo '{"type":"result","result":"Looked."}'
         };
         let seed = root.path().join("seed");
         std::fs::create_dir_all(&seed).unwrap();
-        git(&seed, &["init", "-q", "-b", "main"]);
+        git(&seed, &["init", "-q", "-b", "trunk"]);
         std::fs::write(seed.join("README.md"), "seed\n").unwrap();
         git(&seed, &["add", "."]);
         git(&seed, &["commit", "-q", "-m", "seed"]);
@@ -1247,11 +1248,11 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $(cat "$FAB_CHARTER
         let fab_mirror = sandbox.layout.mirror(project::FAB);
         git(
             &seed,
-            &["push", "-q", &fab_mirror.to_string_lossy(), "main"],
+            &["push", "-q", &fab_mirror.to_string_lossy(), "trunk"],
         );
         let site = root.path().join("site");
         std::fs::create_dir_all(&site).unwrap();
-        git(&site, &["init", "-q", "-b", "main"]);
+        git(&site, &["init", "-q", "-b", "trunk"]);
         std::fs::write(site.join("site.md"), "site\n").unwrap();
         git(&site, &["add", "."]);
         git(&site, &["commit", "-q", "-m", "site"]);
