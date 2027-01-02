@@ -9,7 +9,7 @@ The other decisions of the charter say how the fab works; this decision says wha
 The store is the SQLite file of the fab. Each concept is a record in the store or a file in a repository. Code makes each change of state, and the command `fab` is how people and agents use that code.
 
 - A **project** is a record in the store for one repository, which has its own charter and trust record. The fab is a project, and it can have more projects. The charter of the fab governs how the fab works on each project. The charter of another project governs only the code of that project, and does not override the charter of the fab.
-- A **task** is one job for one agent in one role. A task has a goal, a project, a state, and an actor, who added it. It can have a parent, and it can wait for other tasks.
+- A **task** is one job for one agent in one role. A task has a goal, a project, a state, and an actor, who added it. It can have a parent, it can wait for other tasks, and it has a priority: the tick takes the next step for the open tasks in the order of their priority, and the owner and overseers change it.
 - A **run** is one execution of an agent on a task. Each run has a transcript. The runs of one task continue one **session** of the agent, so that the agent keeps its context when its task waits.
 - A **decision in the store** is a question for the owner, as [questions for the owner](owner-questions.md) says. Only the owner answers it.
 - A **routine** is a trigger, a schedule or an event, and a template for a task.
@@ -30,7 +30,7 @@ No agent of the fab changes an objective or writes the store directly. A builder
 
 - **The store** has one library as its only writer. The library checks each change, and records its event in the same transaction.
 - **The command `fab`** controls each part of the store for the owner. Overseer agents use it for each action except an answer to a decision in the store, the drop of a task, and the acceptance of a change, which only the owner gives.
-- **The tick** fires the routines, starts and resumes runs, and takes the next step for each task. Each run takes a slot while it runs, and the number of slots is a setting from 2 to 4. The tick stops starting runs on a subscription while the usage limit of that subscription is reached. A loop runs the tick on the host, as a service that starts when the host starts.
+- **The tick** fires the routines, starts and resumes runs, and takes the next step for each task. Each run takes a slot while it runs, and the number of slots is a setting. The tick stops starting runs on a subscription while the usage limit of that subscription is reached. A loop runs the tick on the host, as a service that starts when the host starts.
 - **The review** runs in CI after the checks, with one reviewer for each lens, a file in `review/lenses/` that names one aspect to check. The review sets a required status.
 - **The gate** merges one change at a time, after the checks pass on its newest commit. It also needs a review of that commit with no blocking findings, or the acceptance of the owner. It sends each change to a protected path to the owner.
 - **The UI** shows each record of the store, down to each event and transcript. For each merged change, it shows its cost in usage, and whether it needed the owner. It takes the same actions as the command `fab`.
