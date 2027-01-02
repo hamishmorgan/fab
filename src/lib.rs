@@ -23,7 +23,6 @@ pub mod ui;
 pub mod view;
 pub mod wait;
 
-pub use owner::OWNER;
 pub use store::Store;
 
 /// The time, in seconds since 1970.

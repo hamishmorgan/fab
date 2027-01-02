@@ -197,7 +197,7 @@ mod tests {
             "{err}"
         );
         assert_eq!(get(&store, d.id).unwrap().unwrap().answer, None);
-        let answered = answer(&mut store, crate::OWNER, d.id, "Because.").unwrap();
+        let answered = answer(&mut store, owner::OWNER, d.id, "Because.").unwrap();
         assert_eq!(answered.answer.as_deref(), Some("Because."));
     }
 }

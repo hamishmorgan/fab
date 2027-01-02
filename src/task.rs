@@ -135,7 +135,11 @@ pub fn drop(store: &mut Store, actor: &str, id: i64, reason: &str) -> Result<Tas
     if reason.trim().is_empty() {
         bail!("a drop needs a reason");
     }
-    close(store, actor, id, "dropped", &json!({"reason": reason}))
+    store.change(|tx| {
+        open_in(tx, id)?;
+        drop_in(tx, actor, id, reason)?;
+        get_in(tx, id)
+    })
 }
 
 /// Gives an open task a new title, a new body, or both. The event keeps the old and the new text.
@@ -180,8 +184,10 @@ fn close(store: &mut Store, actor: &str, id: i64, state: &str, data: &Value) -> 
     })
 }
 
-/// Marks a task as dropped in a transaction. The event keeps the reason.
+/// Marks a task as dropped in a transaction. The event keeps the reason. Each drop goes through
+/// here, so only the owner drops a task.
 pub(crate) fn drop_in(tx: &Transaction, actor: &str, id: i64, reason: &str) -> Result<()> {
+    owner::check(actor, "drops a task")?;
     close_in(tx, actor, id, "dropped", &json!({"reason": reason}))
 }
 
@@ -323,7 +329,7 @@ mod tests {
             "{err}"
         );
         assert_eq!(get_in(store.conn(), t.id).unwrap().state, "open");
-        let dropped = drop(&mut store, crate::OWNER, t.id, "Not needed.").unwrap();
+        let dropped = drop(&mut store, owner::OWNER, t.id, "Not needed.").unwrap();
         assert_eq!(dropped.state, "dropped");
     }
 }
