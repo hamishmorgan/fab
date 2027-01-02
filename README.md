@@ -12,6 +12,21 @@ The [charter](charter/README.md) says what good looks like. It is the source of 
 4. When the checks pass and the review has no blocking findings, the tick merges the change, at most one change in each tick. A change to a protected path waits for a review on GitHub by the owner that approves its newest commit.
 5. A question of a builder is a decision in the store too. Only its task waits for the answer.
 
+## Projects
+
+A project is one repository, with its own charter and trust record. Each task has a project. The fab is the project `fab`, with the repository `hamishmorgan/fab`: the store makes it, and gives it each task from before projects. A task that names no project is in the project of its parent, or in the fab. The tick works only on the repository that `--repo` gives it, whatever the project of a task is.
+
+A project has a name and a repository on GitHub, as `owner/name`. No two projects have the same name or the same repository. GitHub ignores the case of letters in a repository, so `Owner/Site` and `owner/site` are the same repository. Adding a project records the event `project.added`.
+
+```sh
+fab project add --name site --repository owner/site
+fab project list
+fab project show site
+fab task add --title "Write the home page" --project site
+```
+
+`fab task list` and `fab task show` give the name of the project of each task in `project`.
+
 ## Routines
 
 A routine is a template for a task that the fab adds by itself. It has a title and a body, which each task that it adds gets, and one trigger:
@@ -69,7 +84,7 @@ fab objective retire 1   # stops its routines, and drops their open tasks
 
 ## The command `fab`
 
-The command `fab` controls the store: one SQLite file with the tasks, the routines, the objectives, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. The builder needs the token of the agent in `FAB_OAUTH_TOKEN`, or in `~/.config/fab/env`. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Each command that changes the store, other than `fab tick`, needs an actor: set `FAB_ACTOR` or `--actor` to name who runs it, for example `owner`, or the name of an overseer agent. The actor is a name, not a proof, so no answer in the store approves a change to a protected path. Only a review on GitHub by the account of the owner (`FAB_OWNER`, by default the owner of the repository) approves it, for the commit that it reviews. GitHub does not let an account review its own pull request, so the fab needs a GitHub account of its own: while it uses the account of the owner, a protected change waits. `fab tick` records its own changes as the actor `fab`, the tasks, decisions, and assessments that a builder writes as the actor `builder/task-<id>`, and the tasks of a routine as the actor `routine/<id>`. `fab tick` does not run the checks or the review, which CI runs, and does not repeat: the loop runs it again.
+The command `fab` controls the store: one SQLite file with the projects, the tasks, the routines, the objectives, the decisions, and the events of the fab. Each change records an event with its actor, and the store refuses to change or delete an event. Each command prints JSON. The builder needs the token of the agent in `FAB_OAUTH_TOKEN`, or in `~/.config/fab/env`. Run `cargo run -- --help` for the commands. The store is `store.db` in `$FAB_HOME`, which is `~/.local/share/fab` by default. Each command that changes the store, other than `fab tick`, needs an actor: set `FAB_ACTOR` or `--actor` to name who runs it, for example `owner`, or the name of an overseer agent. The actor is a name, not a proof, so no answer in the store approves a change to a protected path. Only a review on GitHub by the account of the owner (`FAB_OWNER`, by default the owner of the repository) approves it, for the commit that it reviews. GitHub does not let an account review its own pull request, so the fab needs a GitHub account of its own: while it uses the account of the owner, a protected change waits. `fab tick` records its own changes as the actor `fab`, the tasks, decisions, and assessments that a builder writes as the actor `builder/task-<id>`, and the tasks of a routine as the actor `routine/<id>`. `fab tick` does not run the checks or the review, which CI runs, and does not repeat: the loop runs it again.
 
 A task is open, done, or dropped. Done means that its work happened, and dropped means that nobody needs its work, for example because its plan changed, or another task does its work. The tick starts only open tasks. The owner and overseers change tasks with the command `fab`. A builder cannot edit or drop a task: it only adds tasks.
 
@@ -98,7 +113,7 @@ Beads is an established tool that could replace the store. The fab does not use 
 | `factory/` | The loop, which runs the tick on a host. |
 | `review/` | The review. |
 | `checks/` | The checks. |
-| `src/`, `Cargo.toml` | The library: the store and its only writer, the routines, the objectives, the trust record, the gate, the tick, and the UI. Also the command `fab`. |
+| `src/`, `Cargo.toml` | The library: the store and its only writer, the projects, the routines, the objectives, the trust record, the gate, the tick, and the UI. Also the command `fab`. |
 | `tests/` | The tests of the command `fab`. |
 | `.github/` | The workflows that run the checks and the review. |
 | `.githooks/` | The secret check before each commit. |
