@@ -17,7 +17,7 @@
 //! [`login`]: super::login
 
 use super::html::Html;
-use super::{Response, Ui, decode};
+use super::{Response, Ui, decode, encode};
 use crate::owner::OWNER;
 use crate::{Store, decision, objective, project, routine, task, tick, wait};
 use anyhow::{Context, Result, bail};
@@ -144,8 +144,7 @@ impl Ui {
     }
 
     /// Takes `action` as the owner, and gives the path of the page to show next: the page of the
-    /// record that it changed, or the overview for an added project, which has no page, and for a
-    /// resume.
+    /// record that it changed, or the overview for a resume, which changes no record.
     fn act(&self, action: &Action, form: &Form) -> Result<String> {
         let mut store = open(self)?;
         let store = &mut store;
@@ -196,8 +195,8 @@ impl Ui {
             }
             Action::Retire(id) => objective(objective::retire(store, OWNER, id)?),
             Action::AddProject => {
-                project::add(store, OWNER, form.get("name"), form.get("repository"))?;
-                "/".into()
+                let p = project::add(store, OWNER, form.get("name"), form.get("repository"))?;
+                format!("/projects/{}", encode(&p.name))
             }
             Action::Resume => {
                 tick::resume(store, OWNER)?;

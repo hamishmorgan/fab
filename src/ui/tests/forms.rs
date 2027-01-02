@@ -418,7 +418,7 @@ fn the_overview_has_a_form_that_adds_a_project_as_the_owner() {
     let page = f.owner_page("/");
     at(&page, "action=\"/projects\"");
     let location = f.post("/projects", &form("name=site&repository=an-owner%2Fsite"));
-    assert_eq!(location, "/");
+    assert_eq!(location, "/projects/site");
     let p = project::show(&f.store, "site").unwrap();
     assert_eq!(p.repository, "an-owner/site");
     assert_eq!(f.newest("project/site").actor, "owner");
