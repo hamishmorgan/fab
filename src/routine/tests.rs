@@ -193,3 +193,70 @@ fn a_schedule_whose_next_fire_is_past_the_end_of_time_does_not_fire_again() {
     assert_eq!(fire_and_finish(&mut store, T), 1);
     assert_eq!(fire_and_finish(&mut store, T + HOUR), 0);
 }
+
+#[test]
+fn no_routine_of_an_objective_fires_while_an_assessment_of_it_is_open() {
+    let (_dir, mut store) = store();
+    let objective = crate::objective::add(&mut store, "owner", "Tested", "A state.", HOUR)
+        .unwrap()
+        .id;
+    let every = Trigger::Every(HOUR);
+    store
+        .change(|tx| insert(tx, "owner", "Assess", "", &every, Some(objective)))
+        .unwrap();
+    // Both schedules are due, and the second waits while the assessment of the first is open.
+    let first = fire(&mut store, T).unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(fire(&mut store, T).unwrap().is_empty());
+    task::done(&mut store, "owner", first[0]).unwrap();
+    let second = fire(&mut store, T).unwrap();
+    assert_eq!(second.len(), 1);
+    let routine = |t: i64| task::show(&store, t).unwrap().task.routine;
+    assert_ne!(routine(first[0]), routine(second[0]));
+}
+
+#[test]
+fn the_event_trigger_of_a_routine_of_an_objective_adds_no_assessment() {
+    let (_dir, mut store) = store();
+    let objective = crate::objective::add(&mut store, "owner", "Tested", "A state.", HOUR)
+        .unwrap()
+        .id;
+    assert_eq!(fire_and_finish(&mut store, T), 1);
+    let trigger = Trigger::Event("pr.merged".into());
+    store
+        .change(|tx| insert(tx, "owner", "Assess", "", &trigger, Some(objective)))
+        .unwrap();
+    merged(&mut store);
+    assert_eq!(fire_and_finish(&mut store, T), 0);
+}
+
+#[test]
+fn the_store_gives_a_schedule_to_an_objective_whose_only_routine_has_an_event_trigger() {
+    let (dir, mut store) = store();
+    let objective = crate::objective::add(&mut store, "owner", "Tested", "A state.", HOUR)
+        .unwrap()
+        .id;
+    let routine = store
+        .change(|tx| {
+            tx.execute("DELETE FROM routines WHERE objective = ?1", [objective])?;
+            let trigger = Trigger::Event("pr.merged".into());
+            insert(tx, "owner", "Assess", "", &trigger, Some(objective))
+        })
+        .unwrap()
+        .id;
+    // The store is at the version before the step that gives the schedule.
+    store.conn().pragma_update(None, "user_version", 7).unwrap();
+    drop(store);
+    let mut store = Store::open(&dir.path().join("store.db")).unwrap();
+    let changed = show(&store, routine).unwrap().routine;
+    assert_eq!((changed.every, changed.event), (Some(86400), None));
+    let filter = event::Filter {
+        subject: Some(subject(routine)),
+        kind: Some("routine.changed".into()),
+        ..Default::default()
+    };
+    let events = event::list(&store, &filter).unwrap();
+    assert_eq!(events[0].actor, "fab");
+    assert_eq!(events[0].data["every"], 86400);
+    assert_eq!(fire(&mut store, T).unwrap().len(), 1);
+}

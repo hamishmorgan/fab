@@ -1,7 +1,10 @@
 //! Routines: templates for tasks that the tick adds by itself, on a schedule or on an event.
 //!
-//! A routine does not add a task while the last task that it added is open. The owner and
-//! overseers manage routines with the command `fab`. A builder only adds tasks.
+//! A routine does not add a task while the last task that it added is open, and the routine of an
+//! objective does not add a task while any assessment of the objective is open. A routine of an
+//! objective fires on its schedule, and when the last assessment of the objective added tasks and
+//! they are all done or dropped; its event trigger does not fire. The owner and overseers manage
+//! routines with the command `fab`. A builder only adds tasks.
 
 use crate::{Store, event, task, task::Task};
 use anyhow::{Context, Result, bail};
@@ -171,34 +174,26 @@ pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
         let task = store.change(|tx| {
             // Read the routine in the transaction, so that a change at the same time counts.
             let routine = get_in(tx, id)?;
-            if routine.state != "active" || last_task_is_open(tx, id)? {
+            if routine.state != "active" || task_is_open(tx, &routine)? {
                 return Ok(None);
             }
-            // A missed schedule fires once, and its next interval counts from this fire.
-            let mut data = match (routine.every, &routine.event) {
-                (Some(every), _) => {
-                    // A next fire past the end of time never comes.
-                    let waits = |at: i64| at.checked_add(every).is_none_or(|due| now < due);
-                    if routine.fired_at.is_some_and(waits) {
-                        return Ok(None);
-                    }
-                    tx.execute(
-                        "UPDATE routines SET fired_at = ?1 WHERE id = ?2",
-                        params![now, routine.id],
-                    )?;
-                    json!({"at": now})
-                }
-                (None, Some(kind)) => {
-                    let Some(event) = next_event(tx, kind, routine.seen)? else {
-                        return Ok(None);
-                    };
-                    tx.execute(
-                        "UPDATE routines SET seen = ?1 WHERE id = ?2",
-                        params![event, routine.id],
-                    )?;
-                    json!({"event": event})
-                }
-                (None, None) => bail!("routine {} has no trigger", routine.id),
+            let takes_trigger = routine.objective.is_none() || routine.every.is_some();
+            let trigger = if takes_trigger {
+                triggered(tx, &routine, now)?
+            } else {
+                None
+            };
+            let data = match trigger {
+                Some(data) => Some(data),
+                None => routine
+                    .objective
+                    .map(|objective| crate::objective::work_is_done(tx, objective))
+                    .transpose()?
+                    .flatten()
+                    .map(|assessment| json!({"assessment": assessment})),
+            };
+            let Some(mut data) = data else {
+                return Ok(None);
             };
             let actor = subject(routine.id);
             let task = task::insert(
@@ -220,15 +215,55 @@ pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
     Ok(added)
 }
 
-fn last_task_is_open(tx: &Transaction, routine: i64) -> Result<bool> {
-    let state: Option<String> = tx
-        .query_row(
-            "SELECT state FROM tasks WHERE routine = ?1 ORDER BY id DESC LIMIT 1",
-            [routine],
+/// Takes the trigger of a routine when it is due, and gives the data of the fire.
+fn triggered(tx: &Transaction, routine: &Routine, now: i64) -> Result<Option<serde_json::Value>> {
+    match (routine.every, &routine.event) {
+        (Some(every), _) => {
+            // A missed schedule fires once, and its next interval counts from this fire. A next
+            // fire past the end of time never comes.
+            let waits = |at: i64| at.checked_add(every).is_none_or(|due| now < due);
+            if routine.fired_at.is_some_and(waits) {
+                return Ok(None);
+            }
+            tx.execute(
+                "UPDATE routines SET fired_at = ?1 WHERE id = ?2",
+                params![now, routine.id],
+            )?;
+            Ok(Some(json!({"at": now})))
+        }
+        (None, Some(kind)) => {
+            let Some(event) = next_event(tx, kind, routine.seen)? else {
+                return Ok(None);
+            };
+            tx.execute(
+                "UPDATE routines SET seen = ?1 WHERE id = ?2",
+                params![event, routine.id],
+            )?;
+            Ok(Some(json!({"event": event})))
+        }
+        (None, None) => bail!("routine {} has no trigger", routine.id),
+    }
+}
+
+/// Whether the last task of the routine is open, or, for the routine of an objective, any
+/// assessment of the objective.
+fn task_is_open(tx: &Transaction, routine: &Routine) -> Result<bool> {
+    Ok(match routine.objective {
+        Some(objective) => tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tasks t JOIN routines r ON t.routine = r.id
+             WHERE r.objective = ?1 AND t.state = 'open')",
+            [objective],
             |row| row.get(0),
-        )
-        .optional()?;
-    Ok(state.as_deref() == Some("open"))
+        )?,
+        None => tx
+            .query_row(
+                "SELECT state = 'open' FROM tasks WHERE routine = ?1 ORDER BY id DESC LIMIT 1",
+                [routine.id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false),
+    })
 }
 
 /// The id of the oldest event of `kind` after the event `seen`.

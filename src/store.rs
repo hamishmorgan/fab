@@ -145,6 +145,20 @@ CREATE TABLE projects (
 INSERT INTO projects (name, repository) VALUES ('fab', 'hamishmorgan/fab');
 ALTER TABLE tasks ADD COLUMN project TEXT NOT NULL DEFAULT 'fab' REFERENCES projects (name);
 "#,
+    r#"
+-- The event trigger of a routine of an objective does not fire, because the fab assesses an
+-- objective on a schedule. So an objective with no schedule gets a daily one, in place of each
+-- routine with an event trigger.
+CREATE TEMP TABLE unscheduled AS
+  SELECT id FROM routines WHERE objective IS NOT NULL AND every IS NULL AND objective NOT IN (
+    SELECT objective FROM routines WHERE objective IS NOT NULL AND every IS NOT NULL);
+INSERT INTO events (actor, kind, subject, data)
+  SELECT 'fab', 'routine.changed', 'routine/' || id,
+    '{"every": 86400, "event": null, "reason": "An objective is assessed on a schedule, not on an event."}'
+  FROM unscheduled ORDER BY id;
+UPDATE routines SET every = 86400, event = NULL WHERE id IN (SELECT id FROM unscheduled);
+DROP TABLE unscheduled;
+"#,
 ];
 
 /// An open store.
@@ -445,7 +459,7 @@ mod tests {
         assert_eq!(tasks[1].after, vec![1]);
         assert_eq!(crate::decision::for_task(&store, 1).unwrap().len(), 1);
         assert_eq!(crate::session::runs(&store, 1).unwrap().len(), 1);
-        crate::task::drop(&mut store, "tester", 1, "Not needed.").unwrap();
+        crate::task::drop(&mut store, "owner", 1, "Not needed.").unwrap();
         // The foreign keys and the check of the state still hold.
         let conn = store.conn();
         assert!(
