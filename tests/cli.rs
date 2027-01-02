@@ -1,8 +1,20 @@
 //! Tests of the `fab` command, run as a separate process against a store in a temporary directory.
 
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// `fab` with the fab home `home` and the actor `tester`. It does not take the store or
+/// `FAB_READ_ONLY` from the environment, which has them when a builder runs the tests.
+fn fab_command(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fab"));
+    command
+        .env("FAB_HOME", home)
+        .env("FAB_ACTOR", "tester")
+        .env_remove("FAB_STORE")
+        .env_remove("FAB_READ_ONLY");
+    command
+}
 
 /// A temporary fab home, and the store in it.
 struct Fab {
@@ -22,13 +34,7 @@ impl Fab {
 
     /// Runs `fab` with the actor `tester`, and gives the exit status, stdout, and stderr.
     fn run(&self, args: &[&str]) -> (bool, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_fab"))
-            .args(args)
-            .env("FAB_HOME", self.home.path())
-            .env("FAB_ACTOR", "tester")
-            .env_remove("FAB_STORE")
-            .output()
-            .unwrap();
+        let out = fab_command(self.home.path()).args(args).output().unwrap();
         (
             out.status.success(),
             String::from_utf8(out.stdout).unwrap(),
@@ -253,11 +259,8 @@ fn several_processes_can_write_at_the_same_time() {
     fab.ok(&["task", "list"]);
     let writers: Vec<_> = (0..16)
         .map(|i| {
-            Command::new(env!("CARGO_BIN_EXE_fab"))
+            fab_command(fab.home.path())
                 .args(["task", "add", "--title", &format!("Task {i}")])
-                .env("FAB_HOME", fab.home.path())
-                .env("FAB_ACTOR", "tester")
-                .env_remove("FAB_STORE")
                 .spawn()
                 .unwrap()
         })
@@ -286,11 +289,9 @@ fn a_read_does_not_wait_for_a_writer() {
 #[test]
 fn a_change_without_an_actor_is_an_error() {
     let fab = Fab::new();
-    let out = Command::new(env!("CARGO_BIN_EXE_fab"))
+    let out = fab_command(fab.home.path())
         .args(["task", "add", "--title", "One"])
-        .env("FAB_HOME", fab.home.path())
         .env_remove("FAB_ACTOR")
-        .env_remove("FAB_STORE")
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -307,6 +308,24 @@ fn the_help_of_the_tick_names_the_token_of_the_builders() {
     let (ok, help, _) = Fab::new().run(&["tick", "--help"]);
     assert!(ok);
     assert!(help.contains("FAB_OAUTH_TOKEN"), "{help}");
+}
+
+#[test]
+fn the_tick_refuses_a_number_of_slots_outside_2_to_4() {
+    let fab = Fab::new();
+    for slots in ["0", "1", "5"] {
+        let err = fab.fails(&["tick", "--repo", "o/r", "--slots", slots]);
+        assert!(err.contains("--slots"), "{err}");
+        assert!(err.contains("2..=4"), "{err}");
+    }
+    let out = fab_command(fab.home.path())
+        .env("FAB_SLOTS", "5")
+        .args(["tick", "--repo", "o/r"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("2..=4"), "{err}");
 }
 
 #[test]

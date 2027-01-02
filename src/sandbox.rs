@@ -348,6 +348,22 @@ pub fn redact(text: &str, token: &str) -> String {
 /// The number of lines at the end of agent.err that the report of a run with no report gives.
 const ERR_LINES: usize = 20;
 
+/// The bundle of the new commits in the output directory `out` of a run, if the run made one.
+///
+/// The builder writes `out`, and a process that the agent left running can replace the bundle
+/// after the script makes it. A link can point to a file of the host, and a FIFO blocks a read,
+/// so a bundle that is not a regular file is an error. The check does not follow a link, and
+/// does not open the file.
+pub fn bundle(out: &Path) -> Result<Option<PathBuf>> {
+    let path = out.join("change.bundle");
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(Some(path)),
+        Ok(_) => bail!("The file change.bundle is not a regular file."),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).context("The file change.bundle cannot be read."),
+    }
+}
+
 /// What a run left: the final message of the agent, and the files in its output directory. A
 /// file that is not valid goes into the report, so that the owner sees it.
 fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
@@ -407,7 +423,10 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
         };
     }
     // The run makes the bundle only when it has new commits.
-    output.commits = out.join("change.bundle").exists();
+    match bundle(out) {
+        Ok(bundle) => output.commits = bundle.is_some(),
+        Err(e) => output.report.push_str(&format!("\n\n{e:#}")),
+    }
     if let Some(tasks) = file(out, "tasks.json", token, &mut output.report) {
         output.tasks = tasks;
     }
@@ -521,6 +540,35 @@ mod tests {
         assert!(!output(dir.path(), &out, "TOKEN-VALUE", Some(0)).commits);
         std::fs::write(out.join("change.bundle"), "").unwrap();
         assert!(output(dir.path(), &out, "TOKEN-VALUE", Some(0)).commits);
+    }
+
+    #[test]
+    fn a_bundle_that_is_not_a_regular_file_gives_no_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let path = out.join("change.bundle");
+        let host = dir.path().join("host");
+        std::fs::write(&host, "").unwrap();
+        std::os::unix::fs::symlink(&host, &path).unwrap();
+        assert!(bundle(&out).is_err(), "a link");
+        let output = output(dir.path(), &out, "TOKEN-VALUE", Some(0));
+        assert!(!output.commits);
+        assert!(
+            output
+                .report
+                .contains("change.bundle is not a regular file")
+        );
+        std::fs::remove_file(&path).unwrap();
+        let status = Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(status.success());
+        // A read of a FIFO with no writer blocks, so the check must not open the file.
+        assert!(bundle(&out).is_err(), "a FIFO");
+        assert!(!super::output(dir.path(), &out, "TOKEN-VALUE", Some(0)).commits);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(bundle(&out).unwrap(), None);
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(bundle(&out).unwrap(), Some(path));
     }
 
     #[test]
