@@ -23,6 +23,7 @@
    A run that stops at the usage limit of the subscription is not a question for the owner: the tick starts no runs until the limit resets, or for 30 minutes when the transcript gives no time of the reset, and then resumes the session with the same reason.
    The owner ends the pause at once with `fab resume`, for example after a change of plan, and a later stop at the usage limit pauses the tick again.
    A run that the host loses, for example because something outside the fab stops it, ends with no exit status.
+   The tick finds such a run when its process is gone with no exit status, or when the run still has no process id 2 minutes after its start, because the tick stopped before it launched the run.
    Its cause is not the work, so it is not a question for the owner either: the tick takes nothing of its output, and resumes the session with the same reason.
    The tick asks the owner only when the resume is lost too, so that a cause that repeats does not loop.
    A review that ends with an error says nothing about the change, so it is not a question for the owner either: after 30 minutes, and after the usage limit resets, the tick runs the review workflow again on GitHub.
