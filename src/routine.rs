@@ -209,6 +209,7 @@ pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
                 None,
                 &[],
                 Some(routine.id),
+                None,
             )?;
             data["task"] = json!(task.id);
             event::record(tx, &actor, "routine.fired", &subject(routine.id), &data)?;

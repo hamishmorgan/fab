@@ -221,7 +221,17 @@ pub(crate) fn assess(
             }
             after.sort_unstable();
             after.dedup();
-            let id = task::insert(tx, actor, &new.title, &new.body, Some(task), &after, None)?.id;
+            let id = task::insert(
+                tx,
+                actor,
+                &new.title,
+                &new.body,
+                Some(task),
+                &after,
+                None,
+                None,
+            )?
+            .id;
             added.push(id);
             ids.push(id);
             open.push((new.title.clone(), id));
