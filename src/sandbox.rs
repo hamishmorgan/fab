@@ -59,8 +59,8 @@ pub struct Sandbox {
     pub author: Author,
 }
 
-/// The script that runs in the sandbox: a merge of the branch of the task from the mirror, the
-/// agent, and then a bundle of the commits that the default branch of the mirror, `origin/HEAD`,
+/// The script that runs in the sandbox: a merge of the branch of the task from the mirror, which
+/// also sets `origin/HEAD` to the default branch of the mirror in each run, the agent, and then a bundle of the commits that the default branch of the mirror, `origin/HEAD`,
 /// does not have, which the tick reads as data. Code can add commits to the branch on the forge,
 /// for example to update it from the default branch. If the merge fails, the prompt says so. Its
 /// arguments: the time limit, the agent, the model, the session flag, the session id, the prompt
@@ -70,6 +70,8 @@ branch=$(git branch --show-current)
 note=""
 if ! git fetch -q origin; then
   note="Code could not run \`git fetch origin\`. Fetch, and merge \`origin/$branch\` if it exists."
+elif ! git remote set-head origin --auto > /dev/null 2>&1; then
+  note="Code could not run \`git remote set-head origin --auto\`. Run it, so that \`origin/HEAD\` is the default branch."
 elif git rev-parse -q --verify "refs/remotes/origin/$branch" > /dev/null \
   && ! git merge -q --no-edit "origin/$branch" > /dev/null 2>&1; then
   git merge --abort 2> /dev/null
@@ -1302,6 +1304,40 @@ echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $(cat "$FAB_CHARTER
             .unwrap();
         let (_, output) = wait(&sandbox, &second);
         assert_eq!(output.report, "README.md update.txt | Second.");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_run_in_an_old_clone_follows_the_default_branch_of_the_mirror() {
+        let (_root, sandbox, _seed) = setup(AGENT);
+        let first = run(1);
+        sandbox
+            .start(&first, &the_fab(), "an-id", false, "First.")
+            .unwrap();
+        wait(&sandbox, &first);
+        // The default branch on GitHub moves from trunk to release, and the tick moves the HEAD
+        // of the mirror.
+        let mirror = sandbox.layout.mirror("fab");
+        git(&mirror, &["branch", "-m", "trunk", "release"]);
+        let clone = sandbox.layout.checkout(7);
+        // A prune of the old branch in the clone, as `git fetch --prune` does.
+        git(&clone, &["update-ref", "-d", "refs/remotes/origin/trunk"]);
+        let second = run(2);
+        sandbox
+            .start(&second, &the_fab(), "an-id", true, "Second.")
+            .unwrap();
+        wait(&sandbox, &second);
+        let head = Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["symbolic-ref", "refs/remotes/origin/HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&head.stdout).trim(),
+            "refs/remotes/origin/release"
+        );
+        assert!(sandbox.layout.out(7, 2).join("change.bundle").exists());
     }
 
     #[test]
