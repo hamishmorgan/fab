@@ -293,7 +293,7 @@ fn a_task_whose_session_exists_but_has_no_next_step_asks_with_the_real_facts() {
     let d = question(&fab);
     assert!(
         d.question
-            .contains("Its agent session exists, and it has 1 runs"),
+            .contains("Its agent session exists, and it has 1 run,"),
         "{}",
         d.question
     );
