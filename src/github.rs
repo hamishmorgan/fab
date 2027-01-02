@@ -30,21 +30,13 @@ impl GitHub {
                 .args(["clone", "-q", "--bare", &url])
                 .arg(&mirror))?;
         }
-        git(
-            &mirror,
-            &[
-                "fetch",
-                "-q",
-                "--prune",
-                "origin",
-                "+refs/heads/*:refs/heads/*",
-            ],
-        )?;
-        Ok(GitHub {
+        let github = GitHub {
             repo: repo.to_string(),
             owner: owner.to_string(),
             layout: layout.clone(),
-        })
+        };
+        github.fetch()?;
+        Ok(github)
     }
 
     /// The author for the commits of the account that `gh` uses.
@@ -315,6 +307,20 @@ impl Forge for GitHub {
         // A rerun of a run that GitHub started for an event gets the same event, so it reviews
         // the same head.
         self.gh(&["run", "rerun", id, "--repo", &self.repo])?;
+        Ok(())
+    }
+
+    fn fetch(&self) -> Result<()> {
+        git(
+            &self.layout.mirror(),
+            &[
+                "fetch",
+                "-q",
+                "--prune",
+                "origin",
+                "+refs/heads/*:refs/heads/*",
+            ],
+        )?;
         Ok(())
     }
 
