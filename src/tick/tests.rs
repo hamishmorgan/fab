@@ -201,7 +201,13 @@ impl Fab {
     }
 
     /// Ends the newest run of `task`, with `push` as the head that its commits make.
-    fn end(&self, task: i64, push: Option<&str>, mut output: Output) {
+    fn end(&self, task: i64, push: Option<&str>, output: Output) {
+        self.end_with(task, push, output, Some(0));
+    }
+
+    /// Ends the newest run of `task` with the exit status `exit`, and `push` as the head that its
+    /// commits make.
+    fn end_with(&self, task: i64, push: Option<&str>, mut output: Output, exit: Option<i64>) {
         let run = self
             .runner
             .started
@@ -216,17 +222,12 @@ impl Fab {
         }
         // As the bundle in the sandbox, the commits stay until the default branch has them.
         output.commits = self.forge.pushes.borrow().contains_key(&task);
-        self.runner
-            .ended
-            .borrow_mut()
-            .insert(run, (Some(0), output));
+        self.runner.ended.borrow_mut().insert(run, (exit, output));
     }
 
     /// Ends the newest run of `task` as the host loses it: with no exit status.
     fn lose(&self, task: i64, output: Output) {
-        self.end(task, None, output);
-        let run = self.runner.started.borrow().last().unwrap().run;
-        self.runner.ended.borrow_mut().get_mut(&run).unwrap().0 = None;
+        self.end_with(task, None, output, None);
     }
 
     fn report(text: &str) -> Output {
