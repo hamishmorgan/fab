@@ -326,7 +326,7 @@ fn state(states: States) -> Option<&'static str> {
     }
 }
 
-/// Shows a task, its decisions, its session, and its runs.
+/// Shows a task, its decisions, its session, its runs, and the state of its pull request.
 pub fn show(store: &Store, id: i64) -> Result<Details> {
     Ok(Details {
         task: get_in(store.conn(), id)?,

@@ -166,7 +166,7 @@ enum TaskCommand {
         #[arg(long, value_enum, default_value = "open")]
         state: task::States,
     },
-    /// Show a task, its decisions, its session, and its runs.
+    /// Show a task, its decisions, its session, its runs, and the state of its pull request.
     Show { id: i64 },
     /// Mark an open task as done: its work happened.
     Done { id: i64 },
