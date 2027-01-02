@@ -358,10 +358,9 @@ fn user_manager(
 /// so with a user manager, the run also gets a scope of its own, `fab-run-<task>-<run>`. The run
 /// does not get the variables that find the user manager.
 fn launcher(run: &Run, manager: Option<&UserManager>) -> Command {
-    let setsid = ["setsid", "-f"];
     let Some(manager) = manager else {
-        let mut command = Command::new(setsid[0]);
-        command.env_clear().arg(setsid[1]);
+        let mut command = Command::new("setsid");
+        command.env_clear().arg("-f");
         return command;
     };
     let mut command = Command::new(&manager.systemd_run);
@@ -376,7 +375,7 @@ fn launcher(run: &Run, manager: Option<&UserManager>) -> Command {
         .arg(format!("fab-run-{}-{}", run.task, run.id))
         .args(["--", "env", "-u", "XDG_RUNTIME_DIR", "-u"])
         .arg("DBUS_SESSION_BUS_ADDRESS")
-        .args(setsid);
+        .args(["setsid", "-f"]);
     command
 }
 
@@ -1099,7 +1098,6 @@ echo '{"type":"result","result":"Looked."}'
         assert!(!sandbox.layout.out(7, 1).join("late").exists());
     }
 
-    /// It needs a systemd user manager too.
     #[test]
     #[ignore]
     fn a_run_is_in_its_own_scope_not_in_the_cgroup_of_the_tick() {
