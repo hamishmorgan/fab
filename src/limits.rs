@@ -1,8 +1,7 @@
-//! The usage limits of the subscription: how much of each limit the fab used, and when the limit
-//! resets. The agent gives the state of each limit in the rate limit events of its transcript,
-//! and the end of each run records the newest state in the event `run.ended`. This module reads
-//! the state. It does not pause the tick at a limit: the tick does that, from the report of the
-//! run.
+//! The usage limits of the subscription: the part of each limit that is used, by the fab or by
+//! anything else on the subscription, and when the limit resets. The agent gives the state of each
+//! limit in the rate limit events of its transcript, and the end of each run records the newest
+//! state in the event `run.ended`. This module reads the state.
 
 use crate::{Store, event};
 use anyhow::Result;
