@@ -3,22 +3,6 @@
 
 use super::*;
 
-impl Fab {
-    /// The data of the events `kind` of `task`, oldest first.
-    fn data(&self, task: i64, kind: &str) -> Vec<serde_json::Value> {
-        let filter = event::Filter {
-            subject: Some(task::subject(task)),
-            kind: Some(kind.into()),
-            ..Default::default()
-        };
-        event::list(&self.store, &filter)
-            .unwrap()
-            .into_iter()
-            .map(|e| e.data)
-            .collect()
-    }
-}
-
 #[test]
 fn a_merge_while_the_review_has_blocking_findings_is_the_acceptance_of_the_owner() {
     let mut fab = Fab::new();
