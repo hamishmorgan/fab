@@ -142,6 +142,54 @@ pub fn get(store: &Store, id: i64) -> Result<Option<Decision>> {
         .optional()?)
 }
 
+/// A decision, who asked and answered it, and its run.
+#[derive(Debug, Serialize)]
+pub struct Details {
+    #[serde(flatten)]
+    pub decision: Decision,
+    /// The actor of the event `decision.asked`.
+    pub asked_by: Option<String>,
+    /// The actor of the event `decision.answered`, or none while the decision is open.
+    pub answered_by: Option<String>,
+    /// The newest run of the task that started before the decision, or none if no run did.
+    pub run: Option<i64>,
+}
+
+/// Shows decision `id`.
+pub fn show(store: &Store, id: i64) -> Result<Details> {
+    let decision = get(store, id)?.with_context(|| format!("decision {id} does not exist"))?;
+    let events = event::list(
+        store,
+        &event::Filter {
+            subject: Some(subject(id)),
+            ..Default::default()
+        },
+    )?;
+    let event = |kind: &str| events.iter().find(|e| e.kind == kind);
+    let asked = event("decision.asked");
+    let run = match asked {
+        Some(asked) => {
+            let started = event::Filter {
+                subject: Some(task::subject(decision.task)),
+                kind: Some("run.started".into()),
+                before: Some(asked.id),
+                limit: Some(1),
+                ..Default::default()
+            };
+            event::list(store, &started)?
+                .first()
+                .and_then(|e| e.data["run"].as_i64())
+        }
+        None => None,
+    };
+    Ok(Details {
+        asked_by: asked.map(|e| e.actor.clone()),
+        answered_by: event("decision.answered").map(|e| e.actor.clone()),
+        run,
+        decision,
+    })
+}
+
 pub(crate) fn subject(id: i64) -> String {
     format!("decision/{id}")
 }
