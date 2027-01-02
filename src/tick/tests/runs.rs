@@ -28,6 +28,13 @@ fn the_first_prompt_says_what_the_sandbox_hides() {
         "The builder of a task that you add starts at once from the default branch, without the commits of this task."
     ));
     assert!(prompt.contains("give it \"after\" with the id of this task, 1."));
+    assert!(prompt.contains(
+        "Before you add a task, run `fab task list`, and `git log origin/HEAD` after `git fetch origin`."
+    ));
+    assert!(
+        prompt.contains("no open task and no commit on the default branch already does its work")
+    );
+    assert!(prompt.contains("Add no task for work that your own change does."));
 }
 
 #[test]
