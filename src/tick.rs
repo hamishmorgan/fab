@@ -38,15 +38,22 @@ pub trait Forge {
     fn feedback(&self, number: i64, step: &Step) -> Result<String>;
     /// Runs the review of the commit `head` again, after the review ended with an error.
     fn rerun_review(&self, head: &str) -> Result<()>;
+    /// Brings the mirror, which each sandbox fetches, up to date with the forge.
+    fn fetch(&self) -> Result<()>;
 }
 
 /// The result of an update of a pull request.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Update {
     Done,
     /// The default branch conflicts with the branch of the pull request, so the forge did not
     /// update it.
     Conflict,
+    /// The base branch has no commits that the branch of the pull request does not have, so
+    /// the forge did not update it. The compare API can say that the branch is behind after
+    /// the branch has the commits of the base. The tick waits, and asks the owner when the
+    /// disagreement lasts longer than [`gate::STALE`] for one head.
+    NotNeeded,
 }
 
 /// What a run of the builder left.
@@ -317,8 +324,23 @@ fn step(
         };
     }
     // GitHub can refuse the update for a conflict before it says that the pull request conflicts.
-    if matches!(step, Step::Update) && forge.update(pr)? == Update::Conflict {
-        step = Step::FixConflict;
+    if matches!(step, Step::Update) {
+        match forge.update(pr)? {
+            Update::Done => {}
+            Update::Conflict => step = Step::FixConflict,
+            // The first refusal for a head starts the wait.
+            Update::NotNeeded => {
+                step = match not_needed_at(store, id, &head)? {
+                    None => {
+                        let data = json!({"pr": pr, "head": head, "at": settings.now});
+                        record(store, id, "pr.update_not_needed", data)?;
+                        Step::Wait("update")
+                    }
+                    Some(at) if settings.now > at + gate::STALE => Step::Owner(NOTHING_TO_MERGE),
+                    Some(_) => Step::Wait("update"),
+                }
+            }
+        }
     }
     match step {
         Step::Merged => {
@@ -408,6 +430,8 @@ fn step(
                 forge.merge(pr, &head)?;
                 *merged = true;
                 record(store, id, "pr.merged", json!({"pr": pr, "head": head}))?;
+                // The runs that start later in this tick fetch the mirror, so it gets the merge.
+                forge.fetch()?;
             }
         }
     }
@@ -492,6 +516,24 @@ fn rerun_at(store: &Store, task: i64, head: &str) -> Result<Option<u64>> {
     Ok(event::list(store, &filter)?
         .iter()
         .rfind(|e| e.data["head"] == head)
+        .and_then(|e| e.data["at"].as_u64()))
+}
+
+/// The reason of the step Owner when the forge and its compare API disagree for too long.
+const NOTHING_TO_MERGE: &str =
+    "the compare API says that the branch is behind, and update-branch finds nothing to merge";
+
+/// When the forge first refused to update the commit `head` of a task because the update was
+/// not needed, if it did, in seconds since 1970.
+fn not_needed_at(store: &Store, task: i64, head: &str) -> Result<Option<u64>> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        kind: Some("pr.update_not_needed".to_string()),
+        ..Default::default()
+    };
+    Ok(event::list(store, &filter)?
+        .iter()
+        .find(|e| e.data["head"] == head)
         .and_then(|e| e.data["at"].as_u64()))
 }
 

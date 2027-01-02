@@ -5,6 +5,7 @@ use crate::gate::{Mergeable, Outcome};
 use crate::trust::Level;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Default)]
 struct FakeForge {
@@ -20,14 +21,17 @@ struct FakeForge {
     opened: RefCell<Vec<(String, String, String)>>,
     comments: RefCell<Vec<(i64, String)>>,
     updated: RefCell<Vec<i64>>,
+    /// The pull requests that the default branch on the forge has, in the order of their merge.
     merged: RefCell<Vec<(i64, String)>>,
+    /// The merged pull requests that the mirror has: a fetch brings it up to date with `merged`.
+    mirror: Rc<RefCell<Vec<(i64, String)>>>,
     review_requests: RefCell<Vec<i64>>,
     /// Each read of a pull request fails.
     break_pull_request: std::cell::Cell<bool>,
     /// GitHub refuses each review request, as for a pull request of the owner.
     refuse_reviews: std::cell::Cell<bool>,
-    /// Each update fails with a conflict.
-    update_conflicts: std::cell::Cell<bool>,
+    /// The answer of each update that the forge refuses without an error.
+    refuse_updates: std::cell::Cell<Option<Update>>,
     /// The heads whose review ran again.
     reruns: RefCell<Vec<String>>,
 }
@@ -64,8 +68,8 @@ impl Forge for FakeForge {
         Ok(())
     }
     fn update(&self, number: i64) -> Result<Update> {
-        if self.update_conflicts.get() {
-            return Ok(Update::Conflict);
+        if let Some(refusal) = self.refuse_updates.get() {
+            return Ok(refusal);
         }
         self.updated.borrow_mut().push(number);
         Ok(Update::Done)
@@ -88,6 +92,10 @@ impl Forge for FakeForge {
         self.reruns.borrow_mut().push(head.into());
         Ok(())
     }
+    fn fetch(&self) -> Result<()> {
+        *self.mirror.borrow_mut() = self.merged.borrow().clone();
+        Ok(())
+    }
 }
 
 struct Started {
@@ -95,11 +103,15 @@ struct Started {
     task: i64,
     resume: bool,
     prompt: String,
+    /// The merged pull requests that the mirror had at the start, which the sandbox fetches.
+    main: Vec<(i64, String)>,
 }
 
 #[derive(Default)]
 struct FakeRunner {
     started: RefCell<Vec<Started>>,
+    /// The mirror of the forge.
+    mirror: Rc<RefCell<Vec<(i64, String)>>>,
     /// The runs that ended, with their results.
     ended: RefCell<HashMap<i64, (Option<i64>, Output)>>,
     /// The next start fails.
@@ -121,6 +133,7 @@ impl Runner for FakeRunner {
             task: run.task,
             resume,
             prompt: prompt.into(),
+            main: self.mirror.borrow().clone(),
         });
         Ok(())
     }
@@ -153,11 +166,16 @@ impl Fab {
     fn new() -> Fab {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("store.db")).unwrap();
+        let forge = FakeForge::default();
+        let runner = FakeRunner {
+            mirror: forge.mirror.clone(),
+            ..FakeRunner::default()
+        };
         Fab {
             _dir: dir,
             store,
-            forge: FakeForge::default(),
-            runner: FakeRunner::default(),
+            forge,
+            runner,
             slots: 2,
             now: 1_800_000_000,
         }
@@ -703,7 +721,7 @@ fn a_change_behind_the_default_branch_is_updated() {
 fn an_update_that_conflicts_resumes_the_builder_with_the_conflict() {
     let mut fab = Fab::new();
     let task = fab.with_pr(|pr| pr.behind = true);
-    fab.forge.update_conflicts.set(true);
+    fab.forge.refuse_updates.set(Some(Update::Conflict));
     fab.tick();
     assert_eq!(fab.starts(), 2);
     assert!(fab.last_prompt().contains("feedback for #101: FixConflict"));
@@ -732,6 +750,28 @@ fn one_change_merges_in_each_tick() {
     fab.forge.prs.borrow_mut().insert(102, clean("h2"));
     fab.tick();
     assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+}
+
+#[test]
+fn a_run_after_a_merge_in_the_same_tick_sees_the_new_default_branch() {
+    let mut fab = Fab::new();
+    let one = fab.add("One");
+    let two = fab.add("Two");
+    fab.tick();
+    fab.end(one, Some("h1"), Fab::report("Done."));
+    fab.end(two, Some("h2"), Fab::report("Done."));
+    fab.tick();
+    fab.forge.prs.borrow_mut().insert(101, clean("h1"));
+    let mut conflict = clean("h2");
+    conflict.mergeable = Mergeable::Conflicting;
+    fab.forge.prs.borrow_mut().insert(102, conflict);
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+    let started = fab.runner.started.borrow();
+    let fix = started.last().unwrap();
+    assert_eq!(fix.task, two);
+    assert!(fix.prompt.contains("FixConflict"));
+    assert_eq!(fix.main, vec![(101, "h1".to_string())]);
 }
 
 #[test]
@@ -1431,4 +1471,64 @@ fn the_owner_ends_the_pause_at_the_usage_limit_and_a_later_stop_pauses_again() {
     fab.add("Three");
     fab.tick();
     assert_eq!(fab.starts(), 4);
+}
+
+#[test]
+fn an_update_that_is_not_needed_waits_and_records_no_update() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.behind = true);
+    fab.forge.refuse_updates.set(Some(Update::NotNeeded));
+    fab.tick();
+    let events = crate::event::list(
+        &fab.store,
+        &crate::event::Filter {
+            subject: Some(task::subject(task)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(events.iter().all(|e| e.kind != "pr.updated"));
+    assert_eq!(fab.failures(), 0);
+    assert!(fab.open_decisions().is_empty());
+    assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn an_update_that_stays_not_needed_for_the_same_head_goes_to_the_owner() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.behind = true);
+    fab.forge.refuse_updates.set(Some(Update::NotNeeded));
+    fab.tick();
+    fab.now += gate::STALE;
+    fab.tick();
+    assert!(fab.open_decisions().is_empty(), "the tick waits a while");
+    fab.now += 1;
+    fab.tick();
+    fab.tick();
+    let open = fab.open_decisions();
+    assert_eq!(open.len(), 1);
+    assert!(
+        open[0]
+            .question
+            .contains("update-branch finds nothing to merge")
+    );
+    assert!(fab.forge.merged.borrow().is_empty());
+}
+
+#[test]
+fn a_new_head_waits_again_for_an_update_that_is_not_needed() {
+    let mut fab = Fab::new();
+    fab.with_pr(|pr| pr.behind = true);
+    fab.forge.refuse_updates.set(Some(Update::NotNeeded));
+    fab.tick();
+    fab.now += gate::STALE;
+    fab.forge
+        .prs
+        .borrow_mut()
+        .entry(101)
+        .and_modify(|pr| pr.head = "h2".into());
+    fab.tick();
+    fab.now += 1;
+    fab.tick();
+    assert!(fab.open_decisions().is_empty());
 }
