@@ -1,12 +1,14 @@
-//! The UI: read-only web pages about the store and the runs, which `fab ui` serves. It does not
-//! change the store or any file, and it has no forms that change anything: the owner acts through
-//! the command `fab`.
+//! The UI: web pages about the store and the runs, which `fab ui` serves, and forms that take the
+//! actions of the command `fab` as the owner. A GET request only reads: it opens the store
+//! read-only. Only a POST of a form changes the store, as [`forms`] says, and the UI changes no
+//! other file.
 //!
-//! Each request opens the store read-only, and closes it at the end, so the UI holds no lock and
-//! no old view of the store between requests.
+//! Each request opens the store, and closes it at the end, so the UI holds no lock and no old view
+//! of the store between requests.
 
 mod decisions;
 mod events;
+mod forms;
 mod html;
 mod merged;
 mod objective;
@@ -26,6 +28,7 @@ use anyhow::Result;
 use html::Html;
 use std::path::PathBuf;
 
+pub use forms::secret;
 pub use restart::Binary;
 pub use server::serve;
 
@@ -35,6 +38,9 @@ pub struct Ui {
     pub layout: Layout,
     /// The token of the agent, which no page shows.
     pub token: String,
+    /// The secret that each form has, and that each post needs: see [`forms`]. With no secret, the
+    /// UI refuses each post, as a read-only fab does.
+    pub secret: String,
 }
 
 /// The answer to a request.
@@ -43,6 +49,8 @@ pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
     pub body: String,
+    /// Where a redirect sends the browser.
+    pub location: Option<String>,
 }
 
 const HTML: &str = "text/html; charset=utf-8";
@@ -103,6 +111,7 @@ impl Ui {
                     status: 200,
                     content_type: "text/plain; charset=utf-8",
                     body,
+                    location: None,
                 }));
             }
             if let Ok(id) = rest.parse() {
@@ -124,6 +133,7 @@ impl Ui {
             status,
             content_type: HTML,
             body: html.page(title),
+            location: None,
         }
     }
 }
@@ -184,6 +194,7 @@ fn ok(body: String) -> Response {
         status: 200,
         content_type: HTML,
         body,
+        location: None,
     }
 }
 

@@ -1,18 +1,22 @@
-//! The HTTP server of the UI. It answers GET requests to a loopback name, on a loopback address,
-//! one at a time.
+//! The HTTP server of the UI. It answers GET and POST requests to a loopback name, on a loopback
+//! address, one at a time. It refuses a POST from a page of another site, as [`super::forms`] says.
 //!
 //! tiny_http is the HTTP building block: it parses requests and writes responses, with no async
 //! runtime. A framework such as axum with tokio could replace it, and brings far more than a
-//! read-only server for one person needs.
+//! server for one person needs.
 
 use super::Ui;
 use anyhow::{Context, Result, anyhow, ensure};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::time::Duration;
-use tiny_http::{Header, Method, Response, Server};
+use tiny_http::{Header, Method, Request, Response, Server};
 
 /// The longest time between two calls of `between`.
 const CHECK: Duration = Duration::from_secs(1);
+
+/// The most bytes in the body of a form.
+const MAX_FORM: u64 = 1 << 20;
 
 /// Serves the UI on `addr`, which must be a loopback address, without end. Calls `ready` with
 /// the address that the server listens on, before the first request. Calls `between` after each
@@ -36,34 +40,65 @@ pub fn serve(
     ready(addr)?;
     loop {
         between();
-        let Some(request) = server
+        let Some(mut request) = server
             .recv_timeout(CHECK)
             .context("cannot receive a request")?
         else {
             continue;
         };
-        let host = request
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("Host"))
-            .map(|h| h.value.as_str());
-        let answer = if !host.is_some_and(loopback_name) {
-            plain(
-                403,
-                "The UI answers only requests to a loopback name, such as 127.0.0.1 or localhost.",
-            )
-        } else if *request.method() != Method::Get {
-            plain(405, "The UI only reads: it answers only GET requests.")
-        } else {
-            ui.get(request.url())
-        };
-        let response = Response::from_string(answer.body)
+        let answer = answer(ui, &mut request);
+        let mut response = Response::from_string(answer.body)
             .with_status_code(answer.status)
             .with_header(header("Content-Type", answer.content_type))
             // A browser reads a file as its type says, so it does not read a transcript as HTML.
             .with_header(header("X-Content-Type-Options", "nosniff"));
+        if let Some(location) = &answer.location {
+            response.add_header(header("Location", location));
+        }
         // A client that went away does not stop the server.
         let _ = request.respond(response);
+    }
+}
+
+/// The answer to `request`.
+fn answer(ui: &Ui, request: &mut Request) -> super::Response {
+    let field = |name: &'static str| {
+        request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv(name))
+            .map(|h| h.value.as_str().to_string())
+    };
+    let Some(host) = field("Host").filter(|host| loopback_name(host)) else {
+        return plain(
+            403,
+            "The UI answers only requests to a loopback name, such as 127.0.0.1 or localhost.",
+        );
+    };
+    let origin = field("Origin");
+    match request.method() {
+        Method::Get => ui.get(request.url()),
+        Method::Post => {
+            // A browser sends the origin of the page of a form. A client that sends none needs
+            // the secret of the forms all the same.
+            if origin.is_some_and(|origin| origin != format!("http://{host}")) {
+                return plain(403, "The UI refuses a form from a page of another site.");
+            }
+            let mut body = String::new();
+            let read = request
+                .as_reader()
+                .take(MAX_FORM + 1)
+                .read_to_string(&mut body);
+            if read.is_err() || body.len() as u64 > MAX_FORM {
+                return plain(400, "The form is not text, or it is too long.");
+            }
+            let url = request.url();
+            ui.post(url.split_once('?').map_or(url, |(path, _)| path), &body)
+        }
+        _ => plain(
+            405,
+            "The UI answers only GET requests and POST requests of forms.",
+        ),
     }
 }
 
@@ -82,6 +117,7 @@ fn plain(status: u16, text: &str) -> super::Response {
         status,
         content_type: "text/plain; charset=utf-8",
         body: format!("{text}\n"),
+        location: None,
     }
 }
 

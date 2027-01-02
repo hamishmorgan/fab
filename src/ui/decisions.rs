@@ -2,7 +2,7 @@
 //! with its full text, who asked and answered it, its task, and its run.
 
 use super::html::Html;
-use super::{Ui, parts};
+use super::{Ui, forms, parts};
 use crate::decision;
 use crate::{Store, event, task};
 use anyhow::Result;
@@ -128,6 +128,14 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
         }
     }
     parts::decision(&mut html, &d);
+    if d.answer.is_none() {
+        html.raw("<h2>Answer</h2>\n");
+        forms::start(&mut html, ui, &format!("/decisions/{id}/answer"));
+        html.raw(
+            "<p><textarea name=\"answer\" rows=\"4\" cols=\"80\" required></textarea></p>\
+             <p><button>Answer as the owner</button></p></form>\n",
+        );
+    }
     Ok(Some(html.page(&format!("Decision {id}"))))
 }
 

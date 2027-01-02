@@ -86,11 +86,11 @@ fn the_ui_serves_the_pages_of_the_store_on_the_loopback_address() {
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     assert!(page.contains("text/html; charset=utf-8"), "{page}");
     assert!(page.contains("A &lt;task&gt;"), "{page}");
-    let post = request(
+    let put = request(
         addr,
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        "PUT / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
     );
-    assert!(post.starts_with("HTTP/1.1 405"), "{post}");
+    assert!(put.starts_with("HTTP/1.1 405"), "{put}");
     // Through an SSH tunnel, the port of the host name can be another port.
     let tunnel = request(
         addr,
@@ -185,4 +185,73 @@ fn the_ui_serves_the_fix_when_the_store_has_another_version() {
     assert!(page.starts_with("HTTP/1.1 500"), "{page}");
     assert!(page.contains("schema version 99"), "{page}");
     assert!(page.contains("newest build"), "{page}");
+}
+
+/// Sends a POST of `form` to `path` of the server at `addr`, with the header `Origin: origin`
+/// unless it is empty, and gives the whole response.
+fn post(addr: &str, path: &str, origin: &str, form: &str) -> String {
+    let origin = if origin.is_empty() {
+        String::new()
+    } else {
+        format!("Origin: {origin}\r\n")
+    };
+    request(
+        addr,
+        &format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\n{origin}Content-Type: \
+             application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{form}",
+            form.len()
+        ),
+    )
+}
+
+#[test]
+fn a_form_of_the_ui_adds_a_task_as_the_owner_and_only_from_the_ui() {
+    let home = tempfile::tempdir().unwrap();
+    fab(home.path()).args(["task", "list"]).output().unwrap();
+    let (_server, addr) = start(fab(home.path()));
+    let addr = addr.as_str();
+    let page = request(
+        addr,
+        &format!("GET /tasks HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+    );
+    let (_, rest) = page.split_once("name=\"secret\" value=\"").unwrap();
+    let (secret, _) = rest.split_once('"').unwrap();
+    let origin = format!("http://{addr}");
+
+    // A page of another site cannot post, also with the secret, and no post without the secret
+    // changes the store.
+    let cross = post(
+        addr,
+        "/tasks",
+        "http://example.com",
+        &format!("secret={secret}&title=X"),
+    );
+    assert!(cross.starts_with("HTTP/1.1 403"), "{cross}");
+    let null = post(addr, "/tasks", "null", &format!("secret={secret}&title=X"));
+    assert!(null.starts_with("HTTP/1.1 403"), "{null}");
+    let guess = post(addr, "/tasks", &origin, "secret=guess&title=X");
+    assert!(guess.starts_with("HTTP/1.1 403"), "{guess}");
+
+    let added = post(
+        addr,
+        "/tasks",
+        &origin,
+        &format!("secret={secret}&title=From+the+UI"),
+    );
+    assert!(added.starts_with("HTTP/1.1 303"), "{added}");
+    assert!(added.contains("Location: /tasks/1"), "{added}");
+    // A client that sends no Origin needs only the secret.
+    let added = post(addr, "/tasks", "", &format!("secret={secret}&title=Second"));
+    assert!(added.starts_with("HTTP/1.1 303"), "{added}");
+
+    let list = fab(home.path()).args(["events"]).output().unwrap();
+    let events: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    let events = events.as_array().unwrap();
+    assert_eq!(events.len(), 2, "{events:?}");
+    for event in events {
+        assert_eq!(event["kind"], "task.added");
+        assert_eq!(event["actor"], "owner");
+    }
+    assert_eq!(events[0]["data"]["title"], "From the UI");
 }

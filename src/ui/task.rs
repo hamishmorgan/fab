@@ -1,8 +1,9 @@
 //! The page of a task: its body, its routine, its parent and subtasks, the tasks that it waits for
-//! and that wait for it, its decisions, its session, its pull request, and its runs.
+//! and that wait for it, its decisions, its session, its pull request, its runs, and, while it is
+//! open, the forms that change it.
 
 use super::html::Html;
-use super::{Ui, parts};
+use super::{Ui, forms, parts};
 use crate::{Store, decision, routine, session, task};
 use anyhow::Result;
 
@@ -97,7 +98,28 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
             .raw("</td></tr>\n");
     }
     html.raw("</table>\n");
+    if t.state == "open" {
+        change(&mut html, ui, t);
+    }
     Ok(Some(html.page(&format!("Task {id}: {}", t.title))))
+}
+
+/// The forms that edit, finish, and drop the open task `t`.
+fn change(html: &mut Html, ui: &Ui, t: &task::Task) {
+    html.raw("<h2>Change the task</h2>\n");
+    forms::start(html, ui, &format!("/tasks/{}/edit", t.id));
+    html.raw("<p><label>Title <input name=\"title\" size=\"80\" required value=\"")
+        .text(&t.title)
+        .raw("\"></label></p><p><label>Body<br><textarea name=\"body\" rows=\"10\" cols=\"80\">")
+        .text(&t.body)
+        .raw("</textarea></label></p><p><button>Edit</button></p></form>\n");
+    forms::start(html, ui, &format!("/tasks/{}/done", t.id));
+    html.raw("<p><button>Done: its work happened</button></p></form>\n");
+    forms::start(html, ui, &format!("/tasks/{}/drop", t.id));
+    html.raw(
+        "<p><label>Reason <input name=\"reason\" size=\"80\" required></label> \
+         <button>Drop: nobody needs its work</button></p></form>\n",
+    );
 }
 
 /// A section with a list of tasks and their states, unless the list is empty.

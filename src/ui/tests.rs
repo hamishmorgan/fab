@@ -4,6 +4,7 @@ use super::*;
 use crate::{decision, routine, session, task};
 
 const TOKEN: &str = "TOKEN-VALUE";
+const SECRET: &str = "SECRET-VALUE";
 
 /// A fab home with a store, and the UI that reads it.
 struct Fixture {
@@ -22,6 +23,7 @@ fn fixture() -> Fixture {
             home: home.path().to_path_buf(),
         },
         token: TOKEN.into(),
+        secret: SECRET.into(),
     };
     Fixture {
         _home: home,
@@ -492,6 +494,7 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
 }
 
 mod decisions;
+mod forms;
 mod merged;
 mod objectives;
 mod tasks;
