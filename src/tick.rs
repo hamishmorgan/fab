@@ -1063,7 +1063,7 @@ fn finish(
     // task is done when the tick records its assessment.
     if objective.is_some() && output.commits {
         return Err(refuse(
-            "the builder made commits, but a task that assesses an objective makes no commits, so the tick pushed nothing and recorded nothing of the run",
+            "the builder made commits, but a task that assesses an objective makes no commits, so the tick pushed nothing, and recorded no assessment and no tasks of the run",
         ));
     }
     // The checks of wait.json that can refuse the run come before the push, and the waits after
