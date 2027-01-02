@@ -29,7 +29,7 @@ No agent of the fab changes an objective or writes the store directly. A builder
 ### Components
 
 - **The store** has one library as its only writer. The library checks each change, and records its event in the same transaction.
-- **The command `fab`** controls each part of the store for the owner. Overseer agents use it for each action except an answer to a decision in the store, the drop of a task, and the acceptance of a change, which only the owner gives.
+- **The command `fab`** controls each part of the store for the owner. Overseer agents use it for each action except an answer to a decision in the store and the drop of a task, which only the owner gives. Only the owner accepts a change, with a review on the forge that approves its newest commit: the actor of a command is a name, not a proof.
 - **The tick** fires the routines, starts and resumes runs, and takes the next step for each task. Each run takes a slot while it runs, and the number of slots is a setting. The tick stops starting runs on a subscription while the usage limit of that subscription is reached. A loop runs the tick on the host, as a service that starts when the host starts.
 - **The review** runs in CI after the checks, with one reviewer for each lens, a file in `review/lenses/` that names one aspect to check. The review sets a required status.
 - **The gate** merges one change at a time, after the checks pass on its newest commit. It also needs a review of that commit with no blocking findings, or the acceptance of the owner. It sends each change to a protected path to the owner.
@@ -37,7 +37,7 @@ No agent of the fab changes an objective or writes the store directly. A builder
 
 ### The owner
 
-The owner gives direction: the charter, the objectives, and the answers to decisions in the store. The owner does not review each change. The owner checks the events in the UI, and approves each change to a protected path on the forge.
+The owner gives direction: the charter, the objectives, and the answers to decisions in the store. The owner does not review each change. The owner checks the events in the UI, and, on the forge, approves each change to a protected path and accepts a change whose review has blocking findings.
 
 ## Reason
 
