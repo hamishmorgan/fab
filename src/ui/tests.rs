@@ -77,7 +77,7 @@ fn the_overview_has_the_open_decisions_the_runs_the_task_tree_and_the_events() {
     let done = f.task("Done task", "", None);
     task::done(&mut f.store, "tester", done).unwrap();
     let answered = f.ask(parent, "An answered question?");
-    decision::answer(&mut f.store, "tester", answered, "Yes").unwrap();
+    decision::answer(&mut f.store, "owner", answered, "Yes").unwrap();
     f.ask(child, "An open question?");
     session::create(&mut f.store, "fab", child, "a-session").unwrap();
     let run = session::start_run(&mut f.store, "fab", child, "start").unwrap();
@@ -121,7 +121,7 @@ fn the_page_of_a_task_has_its_body_family_decisions_session_pull_request_and_run
     let id = f.task("The task", "The body\nof the task.", Some(parent));
     let child = f.task("Child task", "", Some(id));
     let d = f.ask(id, "A question?");
-    decision::answer(&mut f.store, "tester", d, "The answer.").unwrap();
+    decision::answer(&mut f.store, "owner", d, "The answer.").unwrap();
     session::create(&mut f.store, "fab", id, "a-session").unwrap();
     session::set(&mut f.store, "fab", id, session::Field::Pr, "12").unwrap();
     let run = session::start_run(&mut f.store, "fab", id, "fix-checks").unwrap();
@@ -143,7 +143,7 @@ fn a_dropped_task_shows_its_state_and_is_not_an_open_task() {
     let mut f = fixture();
     let parent = f.task("Parent task", "", None);
     let child = f.task("Dropped task", "", Some(parent));
-    task::drop(&mut f.store, "tester", child, "Not needed.").unwrap();
+    task::drop(&mut f.store, "owner", child, "Not needed.").unwrap();
     at(&f.page(&format!("/tasks/{child}")), "State: dropped.");
     at(&f.page(&format!("/tasks/{parent}")), "(dropped)");
     let page = f.page("/");
@@ -385,6 +385,7 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
     let routine = f.routine(text, text, routine::Trigger::Event(text.into()));
     let objective = f.objective(text, text);
     f.assess(objective, false, text, &[text]);
+    f.pr_event(child, "pr.merged", 1);
     let pages = [
         "/",
         &format!("/objectives/{objective}"),
@@ -397,6 +398,7 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
         "/tasks",
         "/decisions",
         "/decisions/1",
+        "/merged",
     ]
     .iter()
     .map(|url| f.page(url))
@@ -457,5 +459,6 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
 }
 
 mod decisions;
+mod merged;
 mod objectives;
 mod tasks;

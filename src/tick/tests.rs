@@ -1234,8 +1234,7 @@ fn a_builder_entry_that_waits_for_a_later_entry_or_a_missing_task_adds_no_tasks(
 /// Adds an objective that a daily routine assesses, and ticks, so that its assessment starts.
 /// Gives the objective and the task of the assessment.
 fn assessing(fab: &mut Fab) -> (i64, i64) {
-    let every = [crate::routine::Trigger::Every(86400)];
-    let objective = crate::objective::add(&mut fab.store, "owner", "Tested", "A state.", &every)
+    let objective = crate::objective::add(&mut fab.store, "owner", "Tested", "A state.", 86400)
         .unwrap()
         .id;
     fab.tick();

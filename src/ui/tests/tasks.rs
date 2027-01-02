@@ -5,7 +5,7 @@ use crate::event;
 
 impl Fixture {
     /// Records an event about pull request `pr` of `task`, as the tick does.
-    fn pr_event(&mut self, task: i64, kind: &str, pr: i64) {
+    pub(super) fn pr_event(&mut self, task: i64, kind: &str, pr: i64) {
         self.store
             .change(|tx| {
                 let data = serde_json::json!({"pr": pr, "head": "abc"});
@@ -135,7 +135,7 @@ fn the_filter_keeps_only_the_dropped_tasks() {
     let done = f.task("A done task", "", None);
     task::done(&mut f.store, "tester", done).unwrap();
     let dropped = f.task("A dropped task", "", None);
-    task::drop(&mut f.store, "tester", dropped, "Not needed.").unwrap();
+    task::drop(&mut f.store, "owner", dropped, "Not needed.").unwrap();
     let page = f.page("/tasks?state=dropped");
     at(&page, "A dropped task");
     assert!(!page.contains("A done task"), "{page}");
