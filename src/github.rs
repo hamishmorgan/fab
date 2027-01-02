@@ -526,21 +526,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_merge_conflict_of_an_update_is_a_conflict() {
+    fn an_update_knows_a_conflict_and_a_base_without_new_commits() {
         let error = |stderr: &str| anyhow::anyhow!("\"gh\" \"api\" failed: {stderr}");
         let conflict = error("gh: merge conflict between base and head (HTTP 422)\n");
         assert_eq!(updated(Err(conflict)).unwrap(), Update::Conflict);
+        let behind = error("gh: There are no new commits on the base branch. (HTTP 422)\n");
+        assert_eq!(updated(Err(behind)).unwrap(), Update::NotNeeded);
         let other = error("gh: Not Found (HTTP 404)\n");
         assert!(updated(Err(other)).is_err());
         assert_eq!(updated(Ok(String::new())).unwrap(), Update::Done);
-    }
-
-    #[test]
-    fn an_update_without_new_commits_on_the_base_is_not_needed() {
-        let error = anyhow::anyhow!(
-            "\"gh\" \"api\" failed: gh: There are no new commits on the base branch. (HTTP 422)\n"
-        );
-        assert_eq!(updated(Err(error)).unwrap(), Update::NotNeeded);
     }
 
     fn commit(repo: &Path, files: &[(&str, &str)], message: &str) -> String {
