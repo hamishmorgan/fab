@@ -201,11 +201,14 @@ pub(crate) fn assess(
         // again while an open task of an earlier assessment has its title.
         let mut open = open_work(tx, objective)?;
         let mut added = Vec::new();
+        // The open tasks of earlier assessments that this assessment gives again.
+        let mut kept = Vec::new();
         // The id of each entry: the task that this adds, or the open task with its title.
         let mut ids: Vec<i64> = Vec::new();
         for (i, new) in assessment.tasks.iter().enumerate() {
             if let Some((_, existing)) = open.iter().find(|(title, _)| *title == new.title) {
                 ids.push(*existing);
+                kept.push(*existing);
                 continue;
             }
             let mut after = new.after.clone();
@@ -238,10 +241,52 @@ pub(crate) fn assess(
             params![objective, assessment.met, assessment.reasons],
         )?;
         let data = json!({"task": task, "met": assessment.met, "reasons": assessment.reasons,
-                          "tasks": added});
+                          "tasks": added, "open": kept});
         event::record(tx, actor, "objective.assessed", &subject(objective), &data)?;
         Ok(added)
     })
+}
+
+/// The id of the event of the last assessment of an objective, when that assessment gave tasks,
+/// they are all done or dropped, and no task assesses the objective after it. Then the objective
+/// needs a new assessment. An assessment that gives no tasks waits for the next schedule.
+pub(crate) fn work_is_done(tx: &Transaction, objective: i64) -> Result<Option<i64>> {
+    let last: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT id, data FROM events WHERE kind = 'objective.assessed' AND subject = ?1
+             ORDER BY id DESC LIMIT 1",
+            [subject(objective)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((event, data)) = last else {
+        return Ok(None);
+    };
+    let data: serde_json::Value = serde_json::from_str(&data)?;
+    let given: Vec<i64> = ["tasks", "open"]
+        .iter()
+        .flat_map(|key| data[key].as_array().cloned().unwrap_or_default())
+        .filter_map(|t| t.as_i64())
+        .collect();
+    let task = data["task"].as_i64().context("an assessment has no task")?;
+    let later: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks t JOIN routines r ON t.routine = r.id
+         WHERE r.objective = ?1 AND t.id > ?2)",
+        params![objective, task],
+        |row| row.get(0),
+    )?;
+    if given.is_empty() || later {
+        return Ok(None);
+    }
+    for id in given {
+        let state: String = tx.query_row("SELECT state FROM tasks WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })?;
+        if state == "open" {
+            return Ok(None);
+        }
+    }
+    Ok(Some(event))
 }
 
 /// The titles and ids of the open subtasks of the tasks that assess an objective.

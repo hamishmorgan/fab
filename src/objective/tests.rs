@@ -176,3 +176,68 @@ fn a_task_of_an_assessment_can_wait_for_an_earlier_entry() {
     assert!(assess(&mut store, "builder", id, task, &bad).is_err());
     assert_eq!(show(&store, id).unwrap().assessments.len(), 1);
 }
+
+/// Records an assessment by the builder of `task`, and marks the task as done, as the tick does.
+fn assessed(store: &mut Store, id: i64, task: i64, assessment: &Assessment) -> Vec<i64> {
+    let added = assess(store, "builder", id, task, assessment).unwrap();
+    task::done(store, "owner", task).unwrap();
+    added
+}
+
+#[test]
+fn an_objective_is_assessed_again_when_the_tasks_of_its_last_assessment_are_done_or_dropped() {
+    let (_dir, mut store) = store();
+    let id = daily(&mut store);
+    let first = assessment_task(&mut store);
+    let added = assessed(&mut store, id, first, &unmet(&["A", "B"]));
+    assert!(routine::fire(&mut store, T).unwrap().is_empty());
+    task::done(&mut store, "owner", added[0]).unwrap();
+    assert!(routine::fire(&mut store, T).unwrap().is_empty());
+    task::drop(&mut store, "owner", added[1], "Not needed.").unwrap();
+    let again = routine::fire(&mut store, T).unwrap();
+    assert_eq!(again.len(), 1);
+    let task = task::show(&store, again[0]).unwrap().task;
+    assert_eq!(task.title, format!("Assess objective {id}: Tested"));
+    assert_eq!(of_task(&store, task.id).unwrap(), Some(id));
+    let filter = event::Filter {
+        subject: Some(routine::subject(task.routine.unwrap())),
+        kind: Some("routine.fired".into()),
+        ..Default::default()
+    };
+    let fired = event::list(&store, &filter).unwrap();
+    let assessment = show(&store, id).unwrap().assessments[0].id;
+    assert_eq!(fired[1].data["assessment"], assessment);
+    // The assessment is added once, also when its task ends with no assessment.
+    assert!(routine::fire(&mut store, T).unwrap().is_empty());
+    task::done(&mut store, "owner", again[0]).unwrap();
+    assert!(routine::fire(&mut store, T).unwrap().is_empty());
+}
+
+#[test]
+fn an_assessment_waits_for_the_open_tasks_that_it_gives_again() {
+    let (_dir, mut store) = store();
+    let id = daily(&mut store);
+    let first = assessment_task(&mut store);
+    let added = assessed(&mut store, id, first, &unmet(&["A"]));
+    // The schedule assesses again while A is open, and the assessment gives A again.
+    let second = routine::fire(&mut store, T + DAY).unwrap()[0];
+    assert!(assessed(&mut store, id, second, &unmet(&["A"])).is_empty());
+    assert!(routine::fire(&mut store, T + DAY).unwrap().is_empty());
+    task::done(&mut store, "owner", added[0]).unwrap();
+    assert_eq!(routine::fire(&mut store, T + DAY).unwrap().len(), 1);
+}
+
+#[test]
+fn an_assessment_that_adds_no_tasks_gets_no_new_assessment_before_the_schedule() {
+    let (_dir, mut store) = store();
+    let id = daily(&mut store);
+    let task = assessment_task(&mut store);
+    let met = Assessment {
+        met: true,
+        reasons: "Each command has a test.".into(),
+        tasks: vec![],
+    };
+    assessed(&mut store, id, task, &met);
+    assert!(routine::fire(&mut store, T + DAY - 1).unwrap().is_empty());
+    assert_eq!(routine::fire(&mut store, T + DAY).unwrap().len(), 1);
+}
