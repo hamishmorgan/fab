@@ -1,6 +1,5 @@
 //! The objectives: a list of the objectives that are not retired, which the overview shows, and
-//! the page of each objective with its routines, its assessments, the tasks that they added, and,
-//! for the owner until it is retired, a form that retires it.
+//! the page of each objective with what the store says about it.
 
 use super::html::Html;
 use super::{Ui, forms, parts};

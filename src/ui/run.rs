@@ -1,5 +1,5 @@
-//! The page of a run: its reason, its times, its exit status, its usage, the report, the prompt,
-//! and the transcript. Also the raw transcript, as plain text.
+//! The page of a run: what the store and the run files say about one run. Also the raw transcript,
+//! as plain text.
 
 use super::html::Html;
 use super::{Ui, transcript};

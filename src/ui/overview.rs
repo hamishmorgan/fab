@@ -1,9 +1,5 @@
-//! The overview: the status of the fab, which says whether the loop runs the tick, the open
-//! decisions, which block work, the running runs, the open tasks as a tree of parents and subtasks,
-//! with the state on GitHub of the pull request of each and what each waiting task waits for, the
-//! objectives that are not retired, the tasks that were done most recently, the newest events,
-//! and, for the owner, the forms that add an objective, add a project, and end the pause at the
-//! usage limit.
+//! The overview: the first page of the UI. It shows the state of the whole fab on one page, so
+//! that the owner sees what needs the owner and what the fab does now.
 
 use super::html::Html;
 use super::{Ui, forms, objective, parts};

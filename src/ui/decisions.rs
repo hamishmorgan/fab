@@ -1,5 +1,5 @@
 //! The page of all decisions, newest first, with a filter by state, and the page of each decision
-//! with its full text, who asked and answered it, its task, and its run.
+//! with what the store says about it.
 
 use super::html::Html;
 use super::{Ui, forms, parts};

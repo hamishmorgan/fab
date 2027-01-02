@@ -1,8 +1,6 @@
-//! The forms of the UI, and the actions that their posts take: answer a decision; add, edit,
-//! finish, and drop a task, and make it wait or end its waits; add, stop, and start a routine; add
-//! and retire an objective; add a project; and end the pause at the usage limit. Each action calls
-//! the same function of the library as the command `fab`, with the actor `owner`, and a post
-//! changes nothing that the command cannot change.
+//! The forms of the UI, and the actions that their posts take. Each action calls the same
+//! function of the library as the command `fab`, with the actor `owner`, and a post changes
+//! nothing that the command cannot change.
 //!
 //! Only a request with the key of the owner, as [`login`] says, gets the forms or changes the store.
 //!
