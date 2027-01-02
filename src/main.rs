@@ -131,8 +131,9 @@ enum Command {
         #[arg(long, env = "FAB_BUILD_TIMEOUT", default_value = "60m")]
         timeout: String,
     },
-    /// Serve web pages about the store and the runs, with forms that answer decisions, and add,
-    /// edit, finish, and drop tasks, as the owner. Prints the URL, and then serves without end.
+    /// Serve web pages about the store and the runs, with forms that take the changes of the other
+    /// commands, except `decision ask` and `tick`, as the owner. Prints the URL, and then serves
+    /// without end.
     #[command(
         after_help = "The UI removes the token of the agent from the text that it shows, so it needs the token, as the tick does: in FAB_OAUTH_TOKEN, or in the line FAB_OAUTH_TOKEN= of ~/.config/fab/env. To reach the UI from another host, use an SSH tunnel: ssh -L 7070:127.0.0.1:7070 <host>. To use the forms, log in at /login with the user name owner and the key in the file ui-key in $FAB_HOME, which the UI makes."
     )]

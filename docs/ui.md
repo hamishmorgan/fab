@@ -14,7 +14,7 @@ Each link to a pull request goes to the repository of the project of its task.
 It needs the token of the agent, as the tick does, to remove it from the text that it shows.
 When the file of its binary changes, it runs the new file in its own process, with the same arguments, so that it runs the newest build: [`factory/README.md`](../factory/README.md#run-the-ui) says how to run it as a service.
 
-The UI takes the actions of the command `fab` through forms, as the actor `owner`: the page of an open decision answers it, the page of the tasks adds a task, and the page of an open task edits, finishes, and drops it.
+The UI takes the actions of the command `fab` through forms, as the actor `owner`: the page of an open decision answers it; the page of the tasks adds a task; the page of an open task edits, finishes, and drops it, and makes it wait or ends its waits; the page of the routines adds a routine; the page of a routine stops or starts it; the page of an objective that is not retired retires it; and the overview adds an objective, adds a project, and ends the pause at the usage limit.
 Each form calls the same function of the library as the command, so the store checks and refuses the same changes.
 A GET request only reads: it opens the store read-only.
 Only a POST of a form by the owner changes the store, and only the owner gets the forms.

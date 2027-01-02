@@ -1,6 +1,8 @@
-//! The forms of the UI, and the actions that their posts take: answer a decision, and add, edit,
-//! finish, and drop a task. Each action calls the same function of the library as the command
-//! `fab`, with the actor `owner`, and a post changes nothing that the command cannot change.
+//! The forms of the UI, and the actions that their posts take: answer a decision; add, edit,
+//! finish, and drop a task, and make it wait or end its waits; add, stop, and start a routine; add
+//! and retire an objective; add a project; and end the pause at the usage limit. Each action calls
+//! the same function of the library as the command `fab`, with the actor `owner`, and a post
+//! changes nothing that the command cannot change.
 //!
 //! Only a request with the key of the owner, as [`login`] says, gets the forms or changes the store.
 //!
@@ -15,10 +17,10 @@
 //! [`login`]: super::login
 
 use super::html::Html;
-use super::{Response, Ui, decode};
+use super::{Response, Ui, decode, encode};
 use crate::owner::OWNER;
-use crate::{Store, decision, task};
-use anyhow::{Context, Result};
+use crate::{Store, decision, objective, project, routine, task, tick, wait};
+use anyhow::{Context, Result, bail};
 use std::io::Read;
 
 /// The number of random bytes in a secret.
@@ -105,6 +107,14 @@ impl Form {
             })
             .collect()
     }
+
+    /// The ids in the field `name`, separated by commas, of which there must be at least one, as
+    /// the command `fab` requires.
+    fn some_ids(&self, name: &str) -> Result<Vec<i64>> {
+        let ids = self.ids(name)?;
+        anyhow::ensure!(!ids.is_empty(), "{name} needs at least one id");
+        Ok(ids)
+    }
 }
 
 impl Ui {
@@ -133,39 +143,66 @@ impl Ui {
         }
     }
 
-    /// Takes `action` as the owner, and gives the path of the page of the record that it changed.
+    /// Takes `action` as the owner, and gives the path of the page to show next: the page of the
+    /// record that it changed, or the overview for a resume, which changes no record.
     fn act(&self, action: &Action, form: &Form) -> Result<String> {
         let mut store = open(self)?;
         let store = &mut store;
-        let id = match *action {
+        let task = |t: task::Task| format!("/tasks/{}", t.id);
+        let routine = |r: routine::Routine| format!("/routines/{}", r.id);
+        let objective = |o: objective::Objective| format!("/objectives/{}", o.id);
+        Ok(match *action {
             Action::Answer(id) => {
                 decision::answer(store, OWNER, id, form.get("answer"))?;
-                return Ok(format!("/decisions/{id}"));
+                format!("/decisions/{id}")
             }
-            Action::Add => {
-                task::add_to(
-                    store,
-                    OWNER,
-                    form.optional("project"),
-                    form.get("title"),
-                    form.get("body"),
-                    form.id("parent")?,
-                    &form.ids("after")?,
-                )?
-                .id
-            }
+            Action::Add => task(task::add_to(
+                store,
+                OWNER,
+                form.optional("project"),
+                form.get("title"),
+                form.get("body"),
+                form.id("parent")?,
+                &form.ids("after")?,
+            )?),
             Action::Edit(id) => {
                 // Only the changed text goes in the edit, so that its event has only real changes.
                 let old = task::show(store, id)?.task;
                 let changed = |name, old: &str| Some(form.get(name)).filter(|new| *new != old);
                 let title = changed("title", &old.title);
                 let body = changed("body", &old.body);
-                task::edit(store, OWNER, id, title, body)?.id
+                task(task::edit(store, OWNER, id, title, body)?)
             }
-            Action::Done(id) => task::done(store, OWNER, id)?.id,
-            Action::Drop(id) => task::drop(store, OWNER, id, form.get("reason"))?.id,
-        };
-        Ok(format!("/tasks/{id}"))
+            Action::Done(id) => task(task::done(store, OWNER, id)?),
+            Action::Drop(id) => task(task::drop(store, OWNER, id, form.get("reason"))?),
+            Action::Wait(id) => task(wait::add(store, OWNER, id, &form.some_ids("after")?)?),
+            Action::Unwait(id) => task(wait::remove(store, OWNER, id, &form.some_ids("after")?)?),
+            Action::AddRoutine => {
+                let trigger = match (form.optional("every"), form.optional("event")) {
+                    (Some(every), None) => routine::Trigger::Every(routine::parse_every(every)?),
+                    (None, Some(kind)) => routine::Trigger::Event(kind.to_string()),
+                    _ => bail!("a routine needs one trigger: a schedule or an event"),
+                };
+                let (title, body) = (form.get("title"), form.get("body"));
+                routine(routine::add(store, OWNER, title, body, &trigger)?)
+            }
+            Action::Stop(id) => routine(routine::stop(store, OWNER, id)?),
+            Action::Start(id) => routine(routine::start(store, OWNER, id)?),
+            Action::AddObjective => {
+                let every = routine::parse_every(form.get("every").trim())?;
+                let (title, statement) = (form.get("title"), form.get("statement"));
+                objective(objective::add(store, OWNER, title, statement, every)?)
+            }
+            Action::Retire(id) => objective(objective::retire(store, OWNER, id)?),
+            Action::AddProject => {
+                let p = project::add(store, OWNER, form.get("name"), form.get("repository"))?;
+                format!("/projects/{}", encode(&p.name))
+            }
+            Action::Resume => {
+                tick::resume(store, OWNER)?;
+                "/".into()
+            }
+        })
     }
 }
 
@@ -176,24 +213,41 @@ enum Action {
     Edit(i64),
     Done(i64),
     Drop(i64),
+    Wait(i64),
+    Unwait(i64),
+    AddRoutine,
+    Stop(i64),
+    Start(i64),
+    AddObjective,
+    Retire(i64),
+    AddProject,
+    Resume,
 }
 
 impl Action {
     /// The action of a post to `path`, or none if the UI has no form at the path.
     fn of(path: &str) -> Option<Action> {
-        if path == "/tasks" {
-            return Some(Action::Add);
+        match path {
+            "/tasks" => return Some(Action::Add),
+            "/routines" => return Some(Action::AddRoutine),
+            "/objectives" => return Some(Action::AddObjective),
+            "/projects" => return Some(Action::AddProject),
+            "/resume" => return Some(Action::Resume),
+            _ => {}
         }
         let (record, verb) = path.rsplit_once('/')?;
-        if let Some(id) = record.strip_prefix("/decisions/") {
-            let id = id.parse().ok()?;
-            return (verb == "answer").then_some(Action::Answer(id));
-        }
-        let id = record.strip_prefix("/tasks/")?.parse().ok()?;
-        match verb {
-            "edit" => Some(Action::Edit(id)),
-            "done" => Some(Action::Done(id)),
-            "drop" => Some(Action::Drop(id)),
+        let (kind, id) = record.strip_prefix('/')?.split_once('/')?;
+        let id = id.parse().ok()?;
+        match (kind, verb) {
+            ("decisions", "answer") => Some(Action::Answer(id)),
+            ("tasks", "edit") => Some(Action::Edit(id)),
+            ("tasks", "done") => Some(Action::Done(id)),
+            ("tasks", "drop") => Some(Action::Drop(id)),
+            ("tasks", "wait") => Some(Action::Wait(id)),
+            ("tasks", "unwait") => Some(Action::Unwait(id)),
+            ("routines", "stop") => Some(Action::Stop(id)),
+            ("routines", "start") => Some(Action::Start(id)),
+            ("objectives", "retire") => Some(Action::Retire(id)),
             _ => None,
         }
     }
