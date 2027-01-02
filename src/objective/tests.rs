@@ -214,17 +214,21 @@ fn an_objective_is_assessed_again_when_the_tasks_of_its_last_assessment_are_done
 }
 
 #[test]
-fn an_assessment_waits_for_the_open_tasks_that_it_gives_again() {
+fn an_assessment_that_only_gives_open_tasks_again_waits_for_the_next_schedule() {
     let (_dir, mut store) = store();
     let id = daily(&mut store);
     let first = assessment_task(&mut store);
     let added = assessed(&mut store, id, first, &unmet(&["A"]));
-    // The schedule assesses again while A is open, and the assessment gives A again.
+    // The schedule assesses again while A is open, and the assessment adds no task.
     let second = routine::fire(&mut store, T + DAY).unwrap()[0];
     assert!(assessed(&mut store, id, second, &unmet(&["A"])).is_empty());
-    assert!(routine::fire(&mut store, T + DAY).unwrap().is_empty());
     task::done(&mut store, "owner", added[0]).unwrap();
-    assert_eq!(routine::fire(&mut store, T + DAY).unwrap().len(), 1);
+    assert!(
+        routine::fire(&mut store, T + 2 * DAY - 1)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(routine::fire(&mut store, T + 2 * DAY).unwrap().len(), 1);
 }
 
 #[test]

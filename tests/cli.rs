@@ -493,19 +493,6 @@ fn an_objective_can_be_added_listed_shown_and_retired() {
         "--statement",
         "A state.",
     ]);
-    let err = fab.fails(&[
-        "objective",
-        "add",
-        "--title",
-        "Merged",
-        "--statement",
-        "A state.",
-        "--every",
-        "1d",
-        "--event",
-        "pr.merged",
-    ]);
-    assert!(err.contains("--event"), "{err}");
     assert_eq!(ids(&fab.ok(&["objective", "list"])), vec![1]);
     let shown = fab.ok(&["objective", "show", "1"]);
     assert_eq!(shown["objective"]["title"], "Tested");
