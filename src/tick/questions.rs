@@ -349,15 +349,63 @@ pub(super) fn lost(d: i64, task: i64, before: i64, run: i64, report: &str) -> Qu
     )
 }
 
-/// The builder made no commits, added no tasks, and asked nothing.
-pub(super) fn no_commits(d: i64, task: i64, run: i64, exit: i64, report: &str) -> Question {
+/// Two runs in a row made no commits, added no tasks, and asked nothing. `before` is the first.
+pub(super) fn no_commits(
+    d: i64,
+    task: i64,
+    before: Option<i64>,
+    run: i64,
+    exit: i64,
+    report: &str,
+) -> Question {
+    let runs = match before {
+        Some(before) => format!("Runs {before} and {run}"),
+        None => format!("Run {run}"),
+    };
     build(
         format!(
-            "Run {run} of task {task} ended with exit status {exit}, and the builder made no commits, added no tasks, and asked no question. Its report:\n\n{}",
+            "{runs} of task {task} ended with no commits, no new tasks, no question, and no report that the task needs no change. The tick resumed the builder once after the first, and asked it to commit, or to say why it makes no change. The last run ended with exit status {exit}, and this report:\n\n{}",
             block(report)
         ),
         vec![guide(d), drop_task(task, "Its builder makes no change.")],
         0,
         "the report says why the builder stopped, and an answer lets it go on.",
+    )
+}
+
+/// A check of the tick refused the output of two runs in a row for the same reason.
+pub(super) fn refused(d: i64, task: i64, run: i64, reason: &str) -> Question {
+    build(
+        format!(
+            "The tick refused the output of the builder of task {task} twice in a row, for the same reason:\n\n{}\n\nThe tick resumed the builder once with this reason, and run {run} gave the same output again. The tick pushed none of the commits of the two runs, and took none of their files. {}",
+            block(reason),
+            history(task)
+        ),
+        vec![
+            guide(d),
+            drop_task(task, &format!("Its builder cannot fix: {reason}")),
+        ],
+        0,
+        "the builder can fix the cause with more guidance.",
+    )
+}
+
+/// The builder reports that its task needs no change, with the evidence.
+pub(super) fn no_change(d: i64, task: i64, reason: &str, report: &str) -> Question {
+    build(
+        format!(
+            "The builder of task {task} made no commits, because it found that the task needs no change. Its reason:\n\n{}\n\nIts report:\n\n{}",
+            block(reason),
+            block(report)
+        ),
+        vec![
+            drop_task(task, reason),
+            format!(
+                "Keep the task: run `{}` with the change that the task still needs. The builder resumes with your answer.",
+                answer_command(d)
+            ),
+        ],
+        0,
+        "the builder gives evidence that the work already happened, and only you drop a task. Check the evidence first.",
     )
 }

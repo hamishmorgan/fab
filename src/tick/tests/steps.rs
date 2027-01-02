@@ -1,0 +1,185 @@
+//! Tests of the steps that the tick takes in place of a question to the owner, each with a limit,
+//! so that a cause that repeats still reaches the owner.
+
+use super::questions::{answers, question};
+use super::*;
+
+fn kinds(fab: &Fab, task: i64) -> Vec<String> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        ..Default::default()
+    };
+    event::list(&fab.store, &filter)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect()
+}
+
+fn waits_for_a_missing_task() -> Output {
+    serde_json::from_str(r#"{"report": "Done.", "tasks": [{"title": "Two", "after": [9]}]}"#)
+        .unwrap()
+}
+
+#[test]
+fn a_refused_output_resumes_the_builder_with_the_reason_and_a_second_refusal_asks() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, Some("h1"), waits_for_a_missing_task());
+    fab.tick();
+    assert!(fab.open_decisions().is_empty(), "the builder can fix it");
+    assert!(
+        fab.forge.pushed.borrow().is_empty(),
+        "the tick pushed nothing"
+    );
+    assert_eq!(task::list(&fab.store, task::States::Open).unwrap().len(), 1);
+    assert!(
+        session::open_runs(&fab.store).unwrap().len() == 1,
+        "the resume"
+    );
+    assert_eq!(fab.starts(), 2);
+    let prompt = fab.last_prompt();
+    assert!(
+        prompt.contains("refused the output of your last run"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("task 9 does not exist"), "{prompt}");
+    assert!(kinds(&fab, task).contains(&REFUSED.to_string()));
+    let runs = session::runs(&fab.store, task).unwrap();
+    assert_eq!(runs[1].reason, "start", "the resume keeps the reason");
+
+    // The same refusal again: the owner decides.
+    fab.end(task, Some("h1"), waits_for_a_missing_task());
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    let d = question(&fab);
+    assert!(
+        d.question.contains("task 9 does not exist"),
+        "{}",
+        d.question
+    );
+    assert!(d.question.contains("twice"), "{}", d.question);
+    assert!(answers(&d));
+    assert!(session::open_runs(&fab.store).unwrap().is_empty());
+}
+
+#[test]
+fn a_run_with_no_commits_resumes_once_and_then_asks() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, None, Fab::report("I stopped."));
+    fab.tick();
+    assert!(fab.open_decisions().is_empty());
+    assert_eq!(fab.starts(), 2);
+    let prompt = fab.last_prompt();
+    assert!(prompt.contains("no commits"), "{prompt}");
+    assert!(prompt.contains("$FAB_OUT/no-change.json"), "{prompt}");
+    assert!(prompt.contains("$FAB_OUT/wait.json"), "{prompt}");
+
+    fab.end(task, None, Fab::report("I stopped again."));
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    let d = question(&fab);
+    assert!(d.question.contains("I stopped again."));
+    assert!(d.question.contains("Runs 1 and 2"), "{}", d.question);
+    assert!(answers(&d));
+}
+
+#[test]
+fn a_task_that_needs_no_change_asks_to_drop_it_with_the_reason() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    let output: Output = serde_json::from_str(
+        r#"{"report": "Nothing to do.", "no_change": {"reason": "Commit 7cd6621 (#46) fixed it: tests/cli.rs:9."}}"#,
+    )
+    .unwrap();
+    fab.end(task, None, output);
+    fab.tick();
+    assert_eq!(fab.starts(), 1, "no resume");
+    let d = question(&fab);
+    assert!(d.question.contains("needs no change"), "{}", d.question);
+    assert!(d.question.contains("tests/cli.rs:9"), "{}", d.question);
+    let drop = drop_task(task, "Commit 7cd6621 (#46) fixed it: tests/cli.rs:9.");
+    assert_eq!(d.recommendation.as_deref(), Some(drop.as_str()));
+    assert!(answers(&d));
+
+    // The drop closes the question.
+    task::drop(&mut fab.store, "owner", task, "Main has the fix.").unwrap();
+    assert!(fab.open_decisions().is_empty());
+}
+
+#[test]
+fn a_builder_makes_its_task_wait_and_resumes_when_the_wait_ends() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    let other = fab.add("Other");
+    fab.tick();
+    let output: Output = serde_json::from_str(&format!(
+        r#"{{"report": "Waits.", "wait": {{"after": [{other}], "reason": "It builds on the branch of task {other}."}}}}"#
+    ))
+    .unwrap();
+    fab.end(task, None, output);
+    fab.tick();
+    assert!(fab.open_decisions().is_empty(), "no question");
+    let shown = task::show(&fab.store, task).unwrap().task;
+    assert_eq!(shown.after, vec![other]);
+    assert!(shown.waiting);
+    let events = event::list(
+        &fab.store,
+        &event::Filter {
+            subject: Some(task::subject(task)),
+            kind: Some("task.waited".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(events[0].actor, "builder/task-1");
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "the task does not start while it waits");
+
+    task::done(&mut fab.store, "owner", other).unwrap();
+    fab.tick();
+    assert_eq!(fab.starts(), 3);
+    let prompt = fab.last_prompt();
+    assert_eq!(fab.runner.started.borrow()[2].task, task);
+    assert!(prompt.contains(&format!("task {other}")), "{prompt}");
+    assert!(prompt.contains("done or dropped"), "{prompt}");
+    fab.tick();
+    assert_eq!(fab.starts(), 3, "one resume");
+}
+
+#[test]
+fn a_wait_for_a_missing_task_is_refused() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    let output: Output =
+        serde_json::from_str(r#"{"wait": {"after": [9], "reason": "Why."}}"#).unwrap();
+    fab.end(task, None, output);
+    fab.tick();
+    assert!(fab.last_prompt().contains("task 9 does not exist"));
+    assert!(task::show(&fab.store, task).unwrap().task.after.is_empty());
+}
+
+#[test]
+fn the_first_prompt_says_how_to_wait_to_report_no_change_and_to_ask_in_plain_words() {
+    let mut fab = Fab::new();
+    fab.add("One");
+    fab.tick();
+    let prompt = fab.last_prompt();
+    for text in [
+        "$FAB_OUT/wait.json",
+        "$FAB_OUT/no-change.json",
+        "only a choice that has more than one sensible answer",
+        "in plain words",
+        "the exact command",
+        "which option you recommend, and why",
+    ] {
+        assert!(prompt.contains(text), "{text}: {prompt}");
+    }
+    assert!(RESUME.contains("$FAB_OUT/wait.json"));
+    assert!(RESUME.contains("$FAB_OUT/no-change.json"));
+}

@@ -4,7 +4,7 @@
 use super::*;
 
 /// The only open question, which the test checks for plain words.
-fn question(fab: &Fab) -> decision::Decision {
+pub(super) fn question(fab: &Fab) -> decision::Decision {
     let open = fab.open_decisions();
     assert_eq!(open.len(), 1, "one question: {open:?}");
     let d = open.into_iter().next().unwrap();
@@ -34,7 +34,7 @@ fn question(fab: &Fab) -> decision::Decision {
 }
 
 /// The option that answers this decision gives the command to answer it.
-fn answers(d: &decision::Decision) -> bool {
+pub(super) fn answers(d: &decision::Decision) -> bool {
     let command = format!("`fab decision answer {} ", d.id);
     d.options.iter().any(|o| o.contains(&command))
 }

@@ -11,7 +11,7 @@
 use crate::gate::{self, Step};
 use crate::project::{self, Project};
 use crate::session::{self, Field, Run};
-use crate::{Store, acceptance, decision, event, findings, objective, pr_state, routine, task};
+use crate::{Store, acceptance, decision, event, findings, objective, pr_state, routine, task, wait};
 #[cfg(test)]
 use questions::drop_task;
 
@@ -95,6 +95,12 @@ pub struct Output {
     /// a task that assesses no objective.
     #[serde(default)]
     pub assessment: Option<objective::Assessment>,
+    /// The tasks that the task of the builder waits for, from `wait.json`.
+    #[serde(default)]
+    pub wait: Option<Wait>,
+    /// The report of the builder that its task needs no change, from `no-change.json`.
+    #[serde(default)]
+    pub no_change: Option<NoChange>,
     /// The run left commits that the default branch does not have.
     #[serde(default)]
     pub commits: bool,
@@ -108,6 +114,38 @@ pub struct Output {
     /// The newest state of each usage limit of the subscription that the run read.
     #[serde(default)]
     pub limits: Vec<crate::limits::Limit>,
+}
+
+/// The tasks that a builder makes its own task wait for, as `fab task wait` does, and why.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Wait {
+    pub after: Vec<i64>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// A report of a builder that its task needs no change, with the evidence.
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoChange {
+    pub reason: String,
+}
+
+/// A check of the tick refused the output of a run, for the reason in the text. The builder can fix
+/// the cause, so the tick resumes it with the reason, in place of a question to the owner.
+#[derive(Debug)]
+pub struct Refusal(pub String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Refuses the output of a run, for `reason`.
+pub fn refuse(reason: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Refusal(reason.into()))
 }
 
 /// A task that a builder adds.
@@ -216,18 +254,42 @@ pub fn tick(
 }
 
 /// Records the error of a task. The same error twice in a row goes to the owner, once: the
-/// cause does not go away by itself.
+/// cause does not go away by itself. A [`Refusal`] of the output of a run is for the builder, not
+/// the owner: the tick ends the run, and resumes the builder with the reason, once for the same
+/// reason.
 fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) -> Result<()> {
     let error = format!("{err:#}");
+    if let (Some(run), Some(refusal)) = (run, err.downcast_ref::<Refusal>()) {
+        let reason = refusal.0.clone();
+        let report = format!("The tick refused the output of the run: {reason}");
+        session::end_run(
+            store,
+            ACTOR,
+            run,
+            None,
+            &serde_json::Value::Null,
+            &[],
+            &report,
+        )?;
+        let before = resumed(store, run)?;
+        if before.is_some_and(|e| e.kind == REFUSED && e.data["error"] == reason.as_str()) {
+            decision::ask_with(store, ACTOR, task, false, |d| {
+                questions::refused(d, task, run.id, &reason)
+            })?;
+            return Ok(());
+        }
+        let data = json!({"run": run.id, "reason": run.reason, "error": reason});
+        return record(store, task, REFUSED, data);
+    }
     let filter = event::Filter {
         subject: Some(task::subject(task)),
         ..Default::default()
     };
-    // A failed start records the start and the end of its run, and a failed retry after the usage
-    // limit or a loss records the limit or the loss again, so look past them.
+    // A failed start records the start and the end of its run, and a failed retry of an
+    // interrupted run records its interruption again, so look past them.
     let again = event::list(store, &filter)?
         .iter()
-        .rfind(|e| !["run.started", "run.ended", "run.limited", LOST].contains(&e.kind.as_str()))
+        .rfind(|e| e.kind != "run.ended" && !INTERRUPTS.contains(&e.kind.as_str()))
         .is_some_and(|e| e.kind == "tick.failed" && e.data["error"] == error.as_str());
     record(store, task, "tick.failed", json!({"error": error}))?;
     let open = decision::for_task(store, task)?
@@ -315,26 +377,21 @@ fn step(
         *busy += 1;
         return Ok(());
     }
-    if let Some((kind, why)) = interrupted(store, id)? {
-        // The run did not do its work, so the same session resumes it, with the same reason.
+    if let Some(interrupt) = interrupted(store, id)? {
+        // The run did not finish its work, so the same session resumes it, with the same reason.
         if *busy < settings.slots {
             let session = session.expect("a run has a session");
-            let lost = kind == LOST;
-            let prompt = match (lost, assesses) {
-                (true, true) => ASSESS_LOST_PROMPT,
-                (true, false) => LOST_PROMPT,
-                (false, true) => ASSESS_LIMITED,
-                (false, false) => LIMITED,
-            };
-            if let Err(err) = begin(store, runner, &session, &task, &why, prompt) {
+            let why = interrupt.data["reason"].as_str().unwrap_or_default();
+            let prompt = resume_prompt(&interrupt, assesses);
+            if let Err(err) = begin(store, runner, &session, &task, why, &prompt) {
                 // A retry that did not start did not do the work either, so the next tick tries
                 // again, with no wait.
-                let data = if lost {
-                    json!({"run": null, "reason": why})
-                } else {
-                    json!({"run": null, "reason": why, "until": settings.now})
-                };
-                record(store, id, &kind, data)?;
+                let mut data = interrupt.data.clone();
+                data["run"] = serde_json::Value::Null;
+                if interrupt.kind == LIMITED_KIND {
+                    data["until"] = json!(settings.now);
+                }
+                record(store, id, &interrupt.kind, data)?;
                 return Err(err);
             }
             *busy += 1;
@@ -566,6 +623,21 @@ const LOST_PROMPT: &str = concat!(
 that the work needs. Commit, run checks/all.sh, and stop. Your final message is your report."
 );
 
+/// The prompt that resumes a run that made no commits, added no tasks, and asked nothing.
+const EMPTY_PROMPT: &str = "Your last run made no commits, added no tasks, and wrote no decision, so code \
+cannot tell what your task needs next. Continue the work of your task, and end it in one of these ways. \
+Commit your change, and run checks/all.sh. Or, if the task needs no change, for example because the \
+default branch already does its work, commit nothing, and write {\"reason\": \"...\"} with the evidence, \
+such as the commit, the pull request, the file, and the line, to $FAB_OUT/no-change.json. Or, if your \
+task must wait for another task, write {\"after\": [<ids>], \"reason\": \"...\"} to $FAB_OUT/wait.json. \
+Or, if only the owner can choose, write $FAB_OUT/decision.json. Then stop. Your final message is your \
+report.";
+
+/// The prompt that resumes an assessment that gave no assessment.
+const ASSESS_EMPTY_PROMPT: &str = "Your last run wrote no $FAB_OUT/assessment.json. Continue the \
+assessment that your last prompt asked for. Commit nothing, write $FAB_OUT/assessment.json, and stop. \
+Your final message is your report.";
+
 /// The prompt that resumes an assessment that the host lost.
 const ASSESS_LOST_PROMPT: &str = concat!(
     lost_start!(),
@@ -601,7 +673,7 @@ pub(crate) fn paused_until(store: &Store) -> Result<u64> {
     };
     let after = event::list(store, &resumed)?.first().map(|e| e.id);
     let filter = event::Filter {
-        kind: Some("run.limited".to_string()),
+        kind: Some(LIMITED_KIND.to_string()),
         after,
         ..Default::default()
     };
@@ -615,39 +687,89 @@ pub(crate) fn paused_until(store: &Store) -> Result<u64> {
 /// The kind of the event of a run that the host lost.
 const LOST: &str = "run.lost";
 
-/// The events that say whether the newest run of a task did its work: its start, and a stop at
-/// the usage limit or a loss, which the tick resumes.
-const INTERRUPTS: [&str; 3] = ["run.started", "run.limited", LOST];
+/// The kind of the event of a run that stopped at the usage limit.
+const LIMITED_KIND: &str = "run.limited";
 
-/// The kind of the event and the reason of the newest run of a task, if the run stopped at the
-/// usage limit or was lost, and has not been resumed.
-fn interrupted(store: &Store, task: i64) -> Result<Option<(String, String)>> {
+/// The kind of the event of a run whose output a check of the tick refused, with the reason in
+/// `error`.
+const REFUSED: &str = "run.refused";
+
+/// The kind of the event of a run that made no commits, added no tasks, and asked nothing.
+const EMPTY: &str = "run.empty";
+
+/// The kind of the event of a run that made its task wait for the tasks in `after`. The tick
+/// resumes the session when the task no longer waits.
+const WAITED: &str = "run.waited";
+
+/// The events that say whether the newest run of a task finished its work: its start, and the
+/// interruptions after which the tick resumes the session.
+const INTERRUPTS: [&str; 6] = ["run.started", LIMITED_KIND, LOST, REFUSED, EMPTY, WAITED];
+
+/// The event of the interruption of the newest run of a task, if the tick has not resumed it.
+fn interrupted(store: &Store, task: i64) -> Result<Option<event::Event>> {
     let filter = event::Filter {
         subject: Some(task::subject(task)),
         ..Default::default()
     };
     Ok(event::list(store, &filter)?
-        .iter()
+        .into_iter()
         .rfind(|e| INTERRUPTS.contains(&e.kind.as_str()))
-        .filter(|e| e.kind != "run.started")
-        .and_then(|e| Some((e.kind.clone(), e.data["reason"].as_str()?.to_string()))))
+        .filter(|e| e.kind != "run.started"))
 }
 
-/// The run resumes a lost run: the newest of [`INTERRUPTS`] before its start is a loss.
-fn resumes_lost(store: &Store, run: &Run) -> Result<bool> {
+/// The event of the interruption that the run resumes: the newest of [`INTERRUPTS`] before its
+/// start, unless that is a start.
+fn resumed(store: &Store, run: &Run) -> Result<Option<event::Event>> {
     let filter = event::Filter {
         subject: Some(task::subject(run.task)),
         ..Default::default()
     };
-    let events = event::list(store, &filter)?;
+    let mut events = event::list(store, &filter)?;
     let start = events
         .iter()
         .position(|e| e.kind == "run.started" && e.data["run"] == run.id)
         .unwrap_or(events.len());
-    Ok(events[..start]
-        .iter()
+    events.truncate(start);
+    Ok(events
+        .into_iter()
         .rfind(|e| INTERRUPTS.contains(&e.kind.as_str()))
-        .is_some_and(|e| e.kind == LOST))
+        .filter(|e| e.kind != "run.started"))
+}
+
+/// The run resumes an interruption of the kind `kind`.
+fn resumes(store: &Store, run: &Run, kind: &str) -> Result<bool> {
+    Ok(resumed(store, run)?.is_some_and(|e| e.kind == kind))
+}
+
+/// The prompt that resumes a session after an interruption.
+fn resume_prompt(interrupt: &event::Event, assesses: bool) -> String {
+    let data = &interrupt.data;
+    match (interrupt.kind.as_str(), assesses) {
+        (LOST, true) => ASSESS_LOST_PROMPT.to_string(),
+        (LOST, false) => LOST_PROMPT.to_string(),
+        (REFUSED, _) => format!(
+            "The tick refused the output of your last run, with this reason:\n\n{}\n\nSo it pushed none of your commits, and took none of the files in $FAB_OUT, which is a new directory for each run. Fix the cause, and write again to $FAB_OUT each file that the work needs. {}",
+            data["error"].as_str().unwrap_or_default(),
+            if assesses { ASSESS_RESUME } else { RESUME }
+        ),
+        (EMPTY, true) => ASSESS_EMPTY_PROMPT.to_string(),
+        (EMPTY, false) => EMPTY_PROMPT.to_string(),
+        (WAITED, _) => {
+            let after: Vec<String> = data["after"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| format!("task {a}"))
+                .collect();
+            format!(
+                "Your task waited for {}, and each is done or dropped now. The default branch has the commits of each that merged. Continue the work of your task: rebase onto the default branch if your work needs their commits. {}",
+                after.join(", "),
+                if assesses { ASSESS_RESUME } else { RESUME }
+            )
+        }
+        (_, true) => ASSESS_LIMITED.to_string(),
+        (_, false) => LIMITED.to_string(),
+    }
 }
 
 /// When the tick ran the review of the commit `head` of a task again, if it did, in seconds
@@ -683,9 +805,11 @@ fn not_needed_at(store: &Store, task: i64, head: &str) -> Result<Option<u64>> {
 }
 
 /// The end of the prompt of each resume.
-const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. If your attempts do not \
-narrow the problem, do not try more of the same: write a decision to $FAB_OUT/decision.json, and \
-stop. Your final message is your report.";
+const RESUME: &str = "Fix what this asks, commit, run checks/all.sh, and stop. If your task needs no \
+change, write $FAB_OUT/no-change.json, and if it must wait for another task, write $FAB_OUT/wait.json, as \
+your first prompt says. If your attempts do not narrow the problem, do not try more of the same: write a \
+decision to $FAB_OUT/decision.json, in plain words, as your first prompt says, and stop. Your final \
+message is your report.";
 
 /// The end of the prompt of each resume of an assessment.
 const ASSESS_RESUME: &str = "Continue the assessment with this. Commit nothing, write \
@@ -747,6 +871,16 @@ task, {}. Add no task for work that your own change does.",
     };
     let check = "Before you add a task, run `fab task list`, and `git log origin/HEAD` after `git fetch origin`. \
 Add the task only if no open task and no commit on the default branch already does its work.";
+    let ends = if assesses {
+        ""
+    } else {
+        " If your task must wait for another task, for example because it builds on the unmerged \
+branch of that task, write {\"after\": [<ids>], \"reason\": \"...\"} to $FAB_OUT/wait.json, and stop: code \
+makes your task wait, as `fab task wait` does, and this session resumes when those tasks are done or \
+dropped. If your task needs no change, for example because the default branch already does its work, \
+commit nothing, write {\"reason\": \"...\"} with the evidence, such as the commit, the pull request, the \
+file, and the line, to $FAB_OUT/no-change.json, and stop: code asks the owner to drop the task."
+    };
     let work = if assesses {
         "Your task assesses an objective. Do what the task below says. Commit nothing, and stop. \
 Code records the assessment, and no pull request follows.
@@ -781,9 +915,13 @@ repository names instead.",
 
 {work} {check} To make a task wait, so that no builder starts it until the tasks that it waits for are done, \
 give its object \"after\" (an array of the ids of existing tasks), \"after_entries\" (an array of the \
-positions of earlier entries in the same array; the first entry is 1), or both.{starts} If the task needs a \
-decision by the owner, write an object with \"question\", \"options\" (an array of strings), and \
-\"recommendation\" to $FAB_OUT/decision.json, and stop. This session resumes with the answer.
+positions of earlier entries in the same array; the first entry is 1), or both.{starts}{ends} Ask the \
+owner only a choice that has more than one sensible answer, and that only the owner can make: when a \
+step has one sensible answer, take it. If the task needs such a decision by the owner, write an object \
+with \"question\", \"options\" (an array of strings), and \"recommendation\" to $FAB_OUT/decision.json, \
+and stop. This session resumes with the answer. Write the question in plain words, with no names from \
+the code: say what happened, the evidence (the pull request, the commit, the file, and the line), what \
+each option does, with the exact command for each, and which option you recommend, and why.
 
 The sandbox shows the host read-only. Of the host, only this checkout, your home directory, and \
 $FAB_OUT are writable. The sandbox hides /home, /root, /tmp, /run/user, the home of the user, and \
@@ -869,8 +1007,8 @@ fn finish(
     let Some(exit) = exit else {
         return lost(store, run, &output);
     };
-    // Before any change, so that a run whose tasks the tick cannot add stays open, and the tick
-    // records the error.
+    // Before any change, so that the tick refuses a run whose tasks it cannot add, and resumes
+    // the builder with the reason.
     check_waits(store, "tasks.json", &output.tasks)?;
     // The store, not the builder, says which objective a task assesses.
     let objective = objective::of_task(store, id)?;
@@ -879,10 +1017,22 @@ fn finish(
     }
     // An assessment judges the default branch, so the commits of its builder go nowhere, and the
     // task is done when the tick records its assessment.
-    anyhow::ensure!(
-        objective.is_none() || !output.commits,
-        "the builder made commits, but a task that assesses an objective makes no commits, so the tick pushed nothing and recorded nothing of the run"
-    );
+    if objective.is_some() && output.commits {
+        return Err(refuse(
+            "the builder made commits, but a task that assesses an objective makes no commits, so the tick pushed nothing and recorded nothing of the run",
+        ));
+    }
+    if let Some(wait) = &output.wait {
+        // A retry after a failure of the forge makes the same waits again.
+        let new: Vec<i64> = wait
+            .after
+            .iter()
+            .copied()
+            .filter(|a| !task.after.contains(a))
+            .collect();
+        let actor = format!("builder/task-{id}");
+        wait::add(store, &actor, id, &new).map_err(|e| refuse(format!("wait.json: {e:#}")))?;
+    }
     let pushed = match objective {
         Some(_) => None,
         None => {
@@ -968,6 +1118,11 @@ fn finish(
             "run.limited",
             json!({"run": run.id, "reason": run.reason, "until": until}),
         )?;
+    } else if let Some(wait) = &output.wait {
+        // The task waits, and the tick resumes the session when it no longer waits.
+        let data =
+            json!({"run": run.id, "reason": run.reason, "after": wait.after, "why": wait.reason});
+        record(store, id, WAITED, data)?;
     } else if let Some((objective, assessment)) = assessment {
         if !assessment.met && assessment.tasks.is_empty() {
             decision::ask_with(store, ACTOR, id, false, |d| {
@@ -978,9 +1133,25 @@ fn finish(
             task::done(store, ACTOR, id)?;
         }
     } else if !has_pr && added.is_empty() {
-        decision::ask_with(store, ACTOR, id, false, |d| {
-            questions::no_commits(d, id, run.id, exit, &output.report)
-        })?;
+        if let Some(no_change) = &output.no_change {
+            // Only the owner drops a task.
+            decision::ask_with(store, ACTOR, id, false, |d| {
+                questions::no_change(d, id, &no_change.reason, &output.report)
+            })?;
+        } else if resumes(store, run, EMPTY)? {
+            let before = resumed(store, run)?.and_then(|e| e.data["run"].as_i64());
+            decision::ask_with(store, ACTOR, id, false, |d| {
+                questions::no_commits(d, id, before, run.id, exit, &output.report)
+            })?;
+        } else {
+            // The builder can still commit, or say why it does not, so the tick resumes it once.
+            record(
+                store,
+                id,
+                EMPTY,
+                json!({"run": run.id, "reason": run.reason}),
+            )?;
+        }
     } else if !has_pr {
         // Only the owner drops a task, so the owner decides whether the new tasks replace it.
         decision::ask_with(store, ACTOR, id, false, |d| {
@@ -1011,7 +1182,7 @@ fn lost(store: &mut Store, run: &Run, output: &Output) -> Result<()> {
         &output.limits,
         &output.report,
     )?;
-    if resumes_lost(store, run)? {
+    if resumes(store, run, LOST)? {
         let runs = session::runs(store, id)?;
         let before = runs
             .iter()
@@ -1035,14 +1206,16 @@ fn lost(store: &mut Store, run: &Run, output: &Output) -> Result<()> {
 fn check_waits(store: &Store, file: &str, tasks: &[NewTask]) -> Result<()> {
     for (i, new) in tasks.iter().enumerate() {
         for &a in &new.after {
-            task::show(store, a)?;
+            task::show(store, a)
+                .map_err(|e| refuse(format!("entry {} of {file}: {e:#}", i + 1)))?;
         }
         for &p in &new.after_entries {
-            anyhow::ensure!(
-                (1..=i).contains(&p),
-                "entry {} of {file} waits for entry {p}, which is not an earlier entry",
-                i + 1
-            );
+            if !(1..=i).contains(&p) {
+                return Err(refuse(format!(
+                    "entry {} of {file} waits for entry {p}, which is not an earlier entry",
+                    i + 1
+                )));
+            }
         }
     }
     Ok(())

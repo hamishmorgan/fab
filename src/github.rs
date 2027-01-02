@@ -513,9 +513,10 @@ fn no_secrets(repo: &Path, branch: &str, head: &str) -> Result<()> {
         .output()
         .context("cannot run gitleaks")?;
     if !scan.status.success() {
-        bail!(
-            "the secret check failed on the commits of the builder, so the tick does not push them"
-        );
+        // The builder can rewrite its commits, so this refuses the output of its run.
+        return Err(crate::tick::refuse(format!(
+            "the secret check (gitleaks) found a secret in the commits of the builder, so the tick does not push them. To see each finding, run `gitleaks git --no-banner --redact --log-opts {branch}..HEAD .`, and rewrite each commit that has one, so that no commit in {branch}..HEAD has it"
+        )));
     }
     Ok(())
 }
@@ -739,7 +740,11 @@ mod tests {
             &[("b.toml", &format!("token = \"ghp_{}\"\n", &token[..36]))],
             "leak",
         );
-        assert!(no_secrets(repo, "trunk", &leak).is_err());
+        let err = no_secrets(repo, "trunk", &leak).unwrap_err();
+        assert!(
+            err.downcast_ref::<crate::tick::Refusal>().is_some(),
+            "{err}"
+        );
     }
 
     #[test]

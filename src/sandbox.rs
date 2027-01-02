@@ -602,6 +602,8 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
     }
     output.decision = file(out, "decision.json", token, &mut output.report);
     output.assessment = file(out, "assessment.json", token, &mut output.report);
+    output.wait = file(out, "wait.json", token, &mut output.report);
+    output.no_change = file(out, "no-change.json", token, &mut output.report);
     output
 }
 
@@ -811,6 +813,26 @@ mod tests {
         let output = output(dir.path(), &out, "TOKEN-VALUE", Some(0));
         assert!(output.assessment.is_none());
         assert!(output.report.contains("assessment.json is not valid"));
+    }
+
+    #[test]
+    fn the_output_of_a_run_has_its_wait_and_its_report_that_the_task_needs_no_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(
+            out.join("wait.json"),
+            r#"{"after": [48], "reason": "Its branch."}"#,
+        )
+        .unwrap();
+        std::fs::write(out.join("no-change.json"), r#"{"reason": "Main has #46."}"#).unwrap();
+        let output = output(dir.path(), &out, "TOKEN-VALUE", Some(0));
+        let wait = output.wait.unwrap();
+        assert_eq!(
+            (wait.after, wait.reason.as_str()),
+            (vec![48], "Its branch.")
+        );
+        assert_eq!(output.no_change.unwrap().reason, "Main has #46.");
     }
 
     #[test]
