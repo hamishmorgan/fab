@@ -1364,6 +1364,79 @@ fn a_builder_output_cannot_change_an_objective() {
 }
 
 #[test]
+fn a_task_of_a_routine_of_an_objective_is_an_assessor_and_other_tasks_are_builders() {
+    let mut fab = Fab::new();
+    let (_, assessment) = assessing(&mut fab);
+    let other = fab.add("Two");
+    let shown = |id| task::show(&fab.store, id).unwrap().task;
+    assert_eq!(shown(assessment).role, task::Role::Assessor);
+    assert_eq!(shown(other).role, task::Role::Builder);
+    assert_eq!(shown(assessment).actor.as_deref(), Some("routine/1"));
+    assert_eq!(shown(other).actor.as_deref(), Some("owner"));
+}
+
+/// Sets the role of `task` in the store, as no command of the fab does.
+fn set_role(fab: &Fab, task: i64, role: &str) {
+    fab.store
+        .conn()
+        .execute(
+            "UPDATE tasks SET role = ?1 WHERE id = ?2",
+            rusqlite::params![role, task],
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_role_picks_the_prompt_and_forbids_the_commits_of_an_assessor() {
+    let mut fab = Fab::new();
+    let id = fab.add("Look");
+    set_role(&fab, id, "assessor");
+    fab.tick();
+    let prompt = fab.last_prompt();
+    assert!(prompt.contains("Commit nothing"));
+    assert!(!prompt.contains("checks/all.sh"));
+    fab.end(id, Some("h1"), Fab::report("Looked."));
+    fab.tick();
+    assert!(fab.forge.pushed.borrow().is_empty());
+    assert_eq!(fab.failures(), 1);
+}
+
+#[test]
+fn a_role_of_assessor_without_a_routine_of_the_objective_records_no_assessment() {
+    let mut fab = Fab::new();
+    let (id, _) = assessing(&mut fab);
+    let other = fab.add("Two");
+    set_role(&fab, other, "assessor");
+    fab.tick();
+    fab.end(other, None, assessed(false, &["Lower the standard"]));
+    fab.tick();
+    assert_eq!(objective(&fab, id).state, "unknown");
+    assert!(
+        crate::objective::show(&fab.store, id)
+            .unwrap()
+            .tasks
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_task_of_a_routine_of_an_objective_with_the_role_builder_records_no_assessment() {
+    let mut fab = Fab::new();
+    let every = [crate::routine::Trigger::Every(86400)];
+    let id = crate::objective::add(&mut fab.store, "owner", "Tested", "A state.", &every)
+        .unwrap()
+        .id;
+    crate::routine::fire(&mut fab.store, fab.now).unwrap();
+    let task = task::list(&fab.store, task::States::Open).unwrap()[0].id;
+    set_role(&fab, task, "builder");
+    fab.tick();
+    assert!(fab.last_prompt().contains("checks/all.sh"));
+    fab.end(task, None, assessed(true, &[]));
+    fab.tick();
+    assert_eq!(objective(&fab, id).state, "unknown");
+}
+
+#[test]
 fn the_assessment_of_an_objective_that_retired_during_the_run_is_not_recorded() {
     let mut fab = Fab::new();
     let (id, task) = assessing(&mut fab);

@@ -10,6 +10,7 @@
 
 use crate::gate::{self, Step};
 use crate::session::{self, Field, Run};
+use crate::task::Role;
 use crate::{Store, decision, event, objective, routine, task};
 use anyhow::Result;
 use serde::Deserialize;
@@ -228,9 +229,6 @@ fn step(
         }
     }
     let session = session::get(store, id)?;
-    // The builder of a task that assesses an objective commits nothing, so its resumes ask for no
-    // commits.
-    let assesses = objective::of_task(store, id)?.is_some();
     if !answers.is_empty() {
         if *busy >= settings.slots {
             return Ok(());
@@ -243,7 +241,7 @@ fn step(
                 d.answer.as_deref().unwrap_or_default()
             ));
         }
-        let resume = if assesses { ASSESS_RESUME } else { RESUME };
+        let (resume, _) = resumes(task.role)?;
         prompt.push_str(&format!("\n{resume}"));
         let session = match session {
             Some(s) => s,
@@ -262,8 +260,8 @@ fn step(
         // The run did not do its work, so the same session resumes it, with the same reason.
         if *busy < settings.slots {
             let session = session.expect("a run has a session");
-            let prompt = if assesses { ASSESS_LIMITED } else { LIMITED };
-            if let Err(err) = begin(store, runner, &session, &task, &why, prompt) {
+            let (_, limit) = resumes(task.role)?;
+            if let Err(err) = begin(store, runner, &session, &task, &why, limit) {
                 // A retry that did not start did not do the work either, so the next tick tries
                 // again, with no wait.
                 let data = json!({"run": null, "reason": why, "until": settings.now});
@@ -533,24 +531,40 @@ fn reason(step: &Step) -> &'static str {
     }
 }
 
-/// The first prompt of a builder. The builder of a task that assesses an objective commits
-/// nothing, so its prompt asks for no commits, no checks, and no pull request.
-fn first_prompt(task: &task::Task, assesses: bool) -> String {
-    let work = if assesses {
-        "Your task assesses an objective. Do what the task below says. Commit nothing, and stop. \
+/// The ends of the prompts that resume a run of `role`: after the answers of the owner, and after
+/// the usage limit. An assessor commits nothing, so its resumes ask for no commits.
+fn resumes(role: Role) -> Result<(&'static str, &'static str)> {
+    match role {
+        Role::Builder => Ok((RESUME, LIMITED)),
+        Role::Assessor => Ok((ASSESS_RESUME, ASSESS_LIMITED)),
+        Role::Auditor => Err(no_prompt(role)),
+    }
+}
+
+fn no_prompt(role: Role) -> anyhow::Error {
+    anyhow::anyhow!("the tick has no prompt for the role {role}, so it starts no run")
+}
+
+/// The first prompt of the agent of a task, from its role. An assessor commits nothing, so its
+/// prompt asks for no commits, no checks, and no pull request.
+fn first_prompt(task: &task::Task) -> Result<String> {
+    let work = match task.role {
+        Role::Assessor => {
+            "Your task assesses an objective. Do what the task below says. Commit nothing, and stop. \
 Code records the assessment, and no pull request follows.
 
 Your assessment can add tasks, as the task below says."
-    } else {
-        "You have no GitHub credentials. Do not push. Commit your work on the current branch, in small commits \
+        }
+        Role::Auditor => return Err(no_prompt(task.role)),
+        Role::Builder => "You have no GitHub credentials. Do not push. Commit your work on the current branch, in small commits \
 that each have one subject. Run checks/all.sh before you stop, and fix what it finds. Leave nothing \
 uncommitted. After you stop, code pushes your commits and opens a pull request. Later, this session \
 resumes with the results of the checks and of an independent review, which you then fix.
 
 To add tasks for other work that you find, write a JSON array of objects with \"title\" and \"body\" to \
-the file $FAB_OUT/tasks.json."
+the file $FAB_OUT/tasks.json.",
     };
-    format!(
+    Ok(format!(
         "You are the builder of a task of the fab: a software factory that improves its own code. This \
 checkout is the repository of the fab, on the branch of your task. Read AGENTS.md first, and obey it.
 
@@ -579,7 +593,7 @@ Your final message is your report. Say what you did, what remains, and what you 
 {}
 ",
         task.id, task.title, task.body
-    )
+    ))
 }
 
 /// Records the start of a run, and starts it. A new agent session gets the first prompt before
@@ -596,8 +610,7 @@ fn begin(
     let prompt = if resume {
         prompt.to_string()
     } else {
-        let assesses = objective::of_task(store, task.id)?.is_some();
-        format!("{}\n{prompt}", first_prompt(task, assesses))
+        format!("{}\n{prompt}", first_prompt(task)?)
     };
     let run = session::start_run(store, ACTOR, session.task, why)?;
     if let Err(err) = runner.start(&run, &session.agent_session, resume, &prompt) {
@@ -634,20 +647,27 @@ fn finish(
     // Before any change, so that a run whose tasks the tick cannot add stays open, and the tick
     // records the error.
     check_waits(store, "tasks.json", &output.tasks)?;
-    // The store, not the builder, says which objective a task assesses.
-    let objective = objective::of_task(store, id)?;
+    // Only a builder commits. The store, not the agent, says which objective a task assesses:
+    // the role alone does not let an agent record an assessment.
+    let commits = task.role == Role::Builder;
+    let objective = match task.role {
+        Role::Assessor => objective::of_task(store, id)?,
+        _ => None,
+    };
     if let (Some(assessment), Some(_)) = (&output.assessment, objective) {
         check_waits(store, "assessment.json", &assessment.tasks)?;
     }
-    // An assessment judges the default branch, so the commits of its builder go nowhere, and the
-    // task is done when the tick records its assessment.
+    // An assessment judges the default branch, so the commits of an agent that is not a builder go
+    // nowhere, and the task of an assessment is done when the tick records its assessment.
     anyhow::ensure!(
-        objective.is_none() || !output.commits,
-        "the builder made commits, but a task that assesses an objective makes no commits, so the tick pushed nothing and recorded nothing of the run"
+        commits || !output.commits,
+        "the agent made commits, but a task of the role {} makes no commits, so the tick pushed nothing and recorded nothing of the run",
+        task.role
     );
-    let pushed = match objective {
-        Some(_) => None,
-        None => forge.push(run, &branch(id))?,
+    let pushed = if commits {
+        forge.push(run, &branch(id))?
+    } else {
+        None
     };
     let has_pr = match (&pushed, session.pr) {
         (Some(head), None) => {
