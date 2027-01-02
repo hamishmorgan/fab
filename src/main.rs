@@ -544,8 +544,10 @@ fn run(cli: Cli) -> Result<()> {
             let result = run_tick(&mut store, &path, repo, owner, model, timeout, &settings);
             // The status shows that the loop runs, also when the tick fails.
             let error = result.as_ref().err().map(|err| format!("{err:#}"));
-            status::ticked(&mut store, fab::now(), error.as_deref())?;
+            // The error of the tick comes first: it can be the cause of an error of the record.
+            let recorded = status::ticked(&mut store, fab::now(), error.as_deref());
             result?;
+            recorded?;
             let after = event::Filter {
                 after: before,
                 ..Default::default()

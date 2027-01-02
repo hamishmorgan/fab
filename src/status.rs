@@ -77,7 +77,7 @@ pub fn get(store: &Store, now: u64) -> Result<Status> {
     })
 }
 
-/// A time in seconds since 1970, in UTC, in the form of the times of the events.
+/// A time in seconds since 1970, in UTC.
 fn time(store: &Store, seconds: u64) -> Result<String> {
     Ok(store.conn().query_row(
         "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')",
