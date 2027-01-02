@@ -10,6 +10,10 @@
 //! Basic authentication is the building block, not a cookie, because a browser sends its
 //! credential only to the origin that asked for it, with its port. A browser sends a cookie of
 //! `localhost` also to each other port of `localhost`, where another program can listen.
+//!
+//! The crates `base64` and `subtle` could replace the encoder of the header and the comparison in
+//! constant time (`forms::same`). The UI does not add them, because it needs only one encode of a
+//! short text and one comparison, each a few lines that the tests check.
 
 use super::{Response, Ui, forms};
 use anyhow::{Context, Result};

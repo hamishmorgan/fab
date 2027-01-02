@@ -2,9 +2,7 @@
 //! finish, and drop a task. Each action calls the same function of the library as the command
 //! `fab`, with the actor `owner`, and a post changes nothing that the command cannot change.
 //!
-//! Only the owner changes the store. So only a request with the key of the owner, as [`login`]
-//! says, gets the forms, and a post without the key changes nothing. This keeps out each process
-//! on the host that reaches the port of the UI, such as an agent in its sandbox.
+//! Only a request with the key of the owner, as [`login`] says, gets the forms or changes the store.
 //!
 //! The browser of the owner sends the key with each request to the UI, also with a post from a
 //! page of another site. So each post must also show that it comes from a page of the UI. Each
@@ -118,7 +116,7 @@ impl Ui {
             return self.unauthorized();
         }
         let form = Form::parse(body);
-        if self.secret.is_empty() || !same(form.get("secret"), &self.secret) {
+        if !same(form.get("secret"), &self.secret) {
             return self.error(
                 403,
                 "Refused",

@@ -1,7 +1,8 @@
 //! The UI: web pages about the store and the runs, which `fab ui` serves, and forms that take the
 //! actions of the command `fab` as the owner. A GET request only reads: it opens the store
-//! read-only. Only a POST of a form changes the store, as [`forms`] says, and the UI changes no
-//! other file.
+//! read-only. Only a POST of a form changes the store, as [`forms`] says. Apart from the store, the
+//! UI writes only the key file `ui-key`, once when it starts if the file does not exist, as
+//! [`login`] says.
 //!
 //! Each request opens the store, and closes it at the end, so the UI holds no lock and no old view
 //! of the store between requests.
