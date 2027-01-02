@@ -1,6 +1,6 @@
 //! Tasks: jobs for agents.
 
-use crate::{Store, decision, decision::Decision, event, wait};
+use crate::{Store, decision, decision::Decision, event, owner, wait};
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
@@ -128,8 +128,10 @@ pub fn done(store: &mut Store, actor: &str, id: i64) -> Result<Task> {
     close(store, actor, id, "done", &json!({}))
 }
 
-/// Marks an open task as dropped: nobody needs its work. The event keeps the reason.
+/// Marks an open task as dropped: nobody needs its work. The event keeps the reason. Only the owner
+/// drops a task.
 pub fn drop(store: &mut Store, actor: &str, id: i64, reason: &str) -> Result<Task> {
+    owner::check(actor, "drops a task")?;
     if reason.trim().is_empty() {
         bail!("a drop needs a reason");
     }
@@ -304,4 +306,24 @@ fn from_row(row: &Row) -> rusqlite::Result<Task> {
         after: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
         waiting: row.get(9)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_owner_drops_a_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("store.db")).unwrap();
+        let t = add(&mut store, "tester", "One", "", None, &[]).unwrap();
+        let err = drop(&mut store, "tester", t.id, "Not needed.").unwrap_err();
+        assert!(
+            err.to_string().contains("only the owner drops a task"),
+            "{err}"
+        );
+        assert_eq!(get_in(store.conn(), t.id).unwrap().state, "open");
+        let dropped = drop(&mut store, crate::OWNER, t.id, "Not needed.").unwrap();
+        assert_eq!(dropped.state, "dropped");
+    }
 }

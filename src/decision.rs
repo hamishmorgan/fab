@@ -1,6 +1,6 @@
 //! Decisions: questions that a task asks the owner.
 
-use crate::{Store, event, task};
+use crate::{Store, event, owner, task};
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -85,8 +85,9 @@ fn insert(
     })
 }
 
-/// Answers an open decision.
+/// Answers an open decision. Only the owner answers.
 pub fn answer(store: &mut Store, actor: &str, id: i64, answer: &str) -> Result<Decision> {
+    owner::check(actor, "answers a decision")?;
     store.change(|tx| {
         if get_in(tx, id)?.answer.is_some() {
             bail!("decision {id} already has an answer");
@@ -172,4 +173,31 @@ fn from_row(row: &Row) -> rusqlite::Result<Decision> {
         delivered_at: row.get(8)?,
         notice: row.get(9)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_owner_answers_a_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("store.db")).unwrap();
+        let t = task::add(&mut store, "tester", "One", "", None, &[]).unwrap();
+        let q = Question {
+            question: "Why?".into(),
+            options: vec![],
+            recommendation: None,
+        };
+        let d = ask(&mut store, "tester", t.id, &q).unwrap();
+        let err = answer(&mut store, "tester", d.id, "Because.").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("only the owner answers a decision"),
+            "{err}"
+        );
+        assert_eq!(get(&store, d.id).unwrap().unwrap().answer, None);
+        let answered = answer(&mut store, crate::OWNER, d.id, "Because.").unwrap();
+        assert_eq!(answered.answer.as_deref(), Some("Because."));
+    }
 }

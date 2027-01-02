@@ -174,7 +174,8 @@ enum TaskCommand {
         #[arg(long, value_delimiter = ',', required = true)]
         after: Vec<i64>,
     },
-    /// Mark an open task as dropped: nobody needs its work. The tick does not start it.
+    /// Mark an open task as dropped: nobody needs its work. The tick does not start it. Only the
+    /// owner drops a task.
     Drop {
         id: i64,
         /// Why nobody needs the work, for example that another task does it.
@@ -278,7 +279,7 @@ enum DecisionCommand {
         #[arg(long)]
         all: bool,
     },
-    /// Answer an open decision.
+    /// Answer an open decision. Only the owner answers a decision.
     Answer { id: i64, answer: String },
 }
 
