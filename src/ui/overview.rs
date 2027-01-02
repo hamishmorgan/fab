@@ -1,13 +1,13 @@
-//! The overview: the open decisions, which block work, the running runs, the open tasks as a tree
-//! of parents and subtasks, with the state on GitHub of the pull request of each and what each
-//! waiting task waits for, the objectives that are not retired, the tasks that were done most
-//! recently, and the newest events.
+//! The overview: the status of the fab, which says whether the loop runs the tick, the open
+//! decisions, which block work, the running runs, the open tasks as a tree of parents and subtasks,
+//! with the state on GitHub of the pull request of each and what each waiting task waits for, the
+//! objectives that are not retired, the tasks that were done most recently, and the newest events.
 
 use super::html::Html;
 use super::{Ui, objective, parts};
 use crate::pr_state;
 use crate::task::{self, Task};
-use crate::{Store, decision, event, session};
+use crate::{Store, decision, event, session, status};
 use anyhow::Result;
 
 /// The number of events that the overview shows.
@@ -18,6 +18,7 @@ pub(super) const DONE: u32 = 10;
 
 pub fn page(ui: &Ui, store: &Store) -> Result<String> {
     let mut html = Html::new(&ui.token);
+    status(&mut html, store)?;
     let tasks = task::list(store, task::States::All)?;
     let title = |id: i64| {
         tasks
@@ -146,5 +147,38 @@ fn tree(html: &mut Html, store: &Store, tasks: &[&Task], level: &[&Task]) -> Res
         html.raw("</li>");
     }
     html.raw("</ul>\n");
+    Ok(())
+}
+
+/// The status of the fab: the end of the last tick, with a warning when it is old, its error, and
+/// the pause at the usage limit.
+fn status(html: &mut Html, store: &Store) -> Result<()> {
+    let status = status::get(store, crate::now())?;
+    html.raw("<h2>Status</h2>\n");
+    if let Some(until) = &status.limited_until {
+        html.raw("<p class=\"alert\">The tick starts no runs until ")
+            .text(until)
+            .raw(", because the usage limit of the subscription is reached. <code>fab resume</code> ends the pause.</p>\n");
+    }
+    match &status.tick {
+        None => {
+            html.raw("<p>No tick has ended.</p>\n");
+        }
+        Some(tick) => {
+            html.raw("<p>The last tick ended at ")
+                .text(&tick.at)
+                .raw(".</p>\n");
+            if let Some(error) = &tick.error {
+                html.raw("<p class=\"alert\">The last tick failed:</p>\n<pre>")
+                    .text(error)
+                    .raw("</pre>\n");
+            }
+        }
+    }
+    if status.stale {
+        html.raw("<p class=\"alert\">No tick ended in the last ")
+            .text(&(status::STALE / 60).to_string())
+            .raw(" minutes. The loop does not run, is paused, or cannot build the newest code: its log is in <code>journalctl --user -u fab</code>.</p>\n");
+    }
     Ok(())
 }
