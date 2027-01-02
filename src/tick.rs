@@ -11,7 +11,9 @@
 use crate::gate::{self, Step};
 use crate::project::{self, Project};
 use crate::session::{self, Field, Run};
-use crate::{Store, acceptance, decision, event, findings, objective, pr_state, routine, task, wait};
+use crate::{
+    Store, acceptance, decision, event, findings, objective, pr_state, routine, task, wait,
+};
 #[cfg(test)]
 use questions::drop_task;
 
