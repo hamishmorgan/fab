@@ -515,6 +515,7 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
 
 mod decisions;
 mod forms;
+mod limits;
 mod merged;
 mod objectives;
 mod projects;

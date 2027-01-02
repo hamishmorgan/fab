@@ -11,6 +11,7 @@ mod decisions;
 mod events;
 mod forms;
 mod html;
+mod limits;
 mod login;
 mod merged;
 mod objective;
