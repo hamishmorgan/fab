@@ -48,6 +48,10 @@ const FAB_BIN: &str = "/run/user/fab/bin";
 /// home. The sandbox mounts an empty tmpfs on `/run/user`, so bubblewrap can make the directory.
 const AGENT_PACKAGE: &str = "/run/user/fab/agent";
 
+/// The seconds after its start in the store by which a run has written its process id. A run
+/// with no process id after them never started, and is lost.
+const LAUNCH: u64 = 120;
+
 /// The author of the commits of a builder: the GitHub account that the tick pushes as.
 pub struct Author {
     pub name: String,
@@ -328,7 +332,14 @@ impl Runner for Sandbox {
         }
         let pid = std::fs::read_to_string(dir.join("pid")).unwrap_or_default();
         let Ok(pid) = pid.trim().parse::<u32>() else {
-            // setsid -f returns before the run writes all of its process id.
+            // setsid -f returns before the run writes all of its process id. A run writes it
+            // within seconds, so a run with no process id long after its start never started,
+            // for example because the tick stopped between the start in the store and the launch.
+            let age =
+                crate::seconds(&run.started_at).map(|start| crate::now().saturating_sub(start));
+            if age.is_some_and(|age| age > LAUNCH) {
+                return ended(exit());
+            }
             return Ok(RunState::Running);
         };
         // The host can give the id of a lost run to another process. The arguments of the run
@@ -896,14 +907,11 @@ mod tests {
         assert!(!output.tasks[0].body.contains("TOKEN-VALUE"));
     }
 
-    /// The run makes its exit file, and then writes the status into it. Between the two, the file
-    /// is empty, and the run is still running.
-    #[test]
-    fn a_run_with_an_empty_exit_file_is_running() {
-        let root = tempfile::tempdir().unwrap();
-        let sandbox = Sandbox {
+    /// A sandbox with no agent, to read the state of runs in the directory `root`.
+    fn bare(root: &Path) -> Sandbox {
+        Sandbox {
             layout: Layout {
-                home: root.path().to_path_buf(),
+                home: root.to_path_buf(),
             },
             agent: PathBuf::new(),
             fab: PathBuf::new(),
@@ -915,7 +923,53 @@ mod tests {
                 name: String::new(),
                 email: String::new(),
             },
+        }
+    }
+
+    /// A stop of the tick between the start of a run in the store and its launch leaves a run
+    /// that never started: its directory has only its prompt. The run is lost when it still has
+    /// no process id some minutes after its start.
+    #[test]
+    fn a_run_with_no_process_id_minutes_after_its_start_is_lost() {
+        let root = tempfile::tempdir().unwrap();
+        let sandbox = bare(root.path());
+        let run = Run {
+            started_at: "2027-01-02T17:55:42.950Z".into(),
+            ..run(1)
         };
+        let dir = sandbox.layout.run(7, 1);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("prompt.md"), "The prompt.").unwrap();
+        let state = sandbox.state(&run).unwrap();
+        assert!(matches!(state, RunState::Ended(None, _)), "{state:?}");
+    }
+
+    /// The launch of a run returns before the run writes its process id.
+    #[test]
+    fn a_run_with_no_process_id_just_after_its_start_is_running() {
+        let root = tempfile::tempdir().unwrap();
+        let sandbox = bare(root.path());
+        let now = Command::new("date")
+            .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+            .output()
+            .unwrap();
+        let run = Run {
+            started_at: String::from_utf8(now.stdout).unwrap().trim().into(),
+            ..run(1)
+        };
+        let dir = sandbox.layout.run(7, 1);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("prompt.md"), "The prompt.").unwrap();
+        let state = sandbox.state(&run).unwrap();
+        assert!(matches!(state, RunState::Running), "{state:?}");
+    }
+
+    /// The run makes its exit file, and then writes the status into it. Between the two, the file
+    /// is empty, and the run is still running.
+    #[test]
+    fn a_run_with_an_empty_exit_file_is_running() {
+        let root = tempfile::tempdir().unwrap();
+        let sandbox = bare(root.path());
         let run = run(1);
         let dir = sandbox.layout.run(7, 1);
         let out = sandbox.layout.out(7, 1);
