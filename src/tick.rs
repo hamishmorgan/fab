@@ -11,7 +11,7 @@
 use crate::gate::{self, Step};
 use crate::project::{self, Project};
 use crate::session::{self, Field, Run};
-use crate::{Store, decision, event, objective, routine, task};
+use crate::{Store, decision, event, objective, pr_state, routine, task};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -37,6 +37,9 @@ pub trait Forge {
     fn merge(&self, number: i64, head: &str) -> Result<()>;
     /// What the builder needs to know to fix the step: a log of the failed checks, or the review.
     fn feedback(&self, number: i64, step: &Step) -> Result<String>;
+    /// The number of blocking findings of the review of the commit `head`, if the forge has the
+    /// review of that commit.
+    fn blocking(&self, number: i64, head: &str) -> Result<Option<u64>>;
     /// Runs the review of the commit `head` again, after the review ended with an error.
     fn rerun_review(&self, head: &str) -> Result<()>;
     /// Brings the mirror, which each sandbox fetches, up to date with the forge.
@@ -341,6 +344,10 @@ fn step(
     let forge = forge_of(store, forges, id)?;
     let mut state = forge.pull_request(pr)?;
     let head = state.head.clone();
+    // A merged or closed pull request has its own events.
+    if state.open && !state.merged {
+        pr_state::record(store, ACTOR, id, pr, &state, || forge.blocking(pr, &head))?;
+    }
     let rerun = rerun_at(store, id, &head)?;
     if let Some(at) = rerun {
         // The wait for the result of the review starts again at the rerun.

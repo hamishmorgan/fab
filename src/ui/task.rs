@@ -1,10 +1,10 @@
 //! The page of a task: its role, who added it, its project, its body, its routine, its parent and
 //! subtasks, the tasks that it waits for and that wait for it, its decisions, its session, its pull
-//! request, its runs, and, while it is open, the forms that change it.
+//! request and its state on GitHub, its runs, and, while it is open, the forms that change it.
 
 use super::html::Html;
 use super::{Ui, forms, parts};
-use crate::{Store, decision, routine, session, task};
+use crate::{Store, decision, pr_state, routine, session, task};
 use anyhow::{Context, Result};
 
 /// The page of task `id`, or none if the task does not exist.
@@ -81,6 +81,11 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
                     html.raw("None");
                 }
             }
+            html.raw("</td></tr><tr><th>State on GitHub</th><td>");
+            match pr_state::current(store, id)? {
+                Some(state) => html.text(&parts::pr_state(&state)),
+                None => html.raw("Not read"),
+            };
             html.raw("</td></tr><tr><th>Commit with feedback</th><td>")
                 .text(s.fed_head.as_deref().unwrap_or("None"))
                 .raw("</td></tr><tr><th>Commit asked about</th><td>")

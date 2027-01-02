@@ -4,6 +4,8 @@ use super::html::Html;
 use crate::Store;
 use crate::decision::Decision;
 use crate::event::Event;
+use crate::gate::Outcome;
+use crate::pr_state::{Approval, State};
 use anyhow::Result;
 
 /// A link to the page of a task.
@@ -126,4 +128,31 @@ pub fn pr_link(html: &mut Html, store: &Store, project: &str, pr: i64) -> Result
         &format!("#{pr}"),
     );
     Ok(())
+}
+
+/// The state of a pull request on GitHub, in words, for example "checks passed, review failed
+/// with 2 blocking findings".
+pub fn pr_state(state: &State) -> String {
+    let outcome = |o: Outcome| match o {
+        Outcome::None => "without a result",
+        Outcome::Pending => "pending",
+        Outcome::Success => "passed",
+        Outcome::Failure => "failed",
+        Outcome::Error => "ended with an error",
+    };
+    let mut text = format!(
+        "checks {}, review {}",
+        outcome(state.checks),
+        outcome(state.review)
+    );
+    if let Some(n) = state.blocking {
+        text.push_str(&format!(" with {n} blocking findings"));
+    }
+    text.push_str(match state.approval {
+        None => "",
+        Some(Approval::Approved) => ", approved by the owner",
+        Some(Approval::Waits) => ", waits for the approval of the owner",
+        Some(Approval::Needed) => ", needs the approval of the owner after the other steps",
+    });
+    text
 }
