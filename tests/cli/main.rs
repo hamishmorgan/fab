@@ -80,6 +80,7 @@ mod decisions;
 mod events;
 mod limits;
 mod objectives;
+mod priority;
 mod projects;
 mod routines;
 mod status;

@@ -7,9 +7,18 @@ impl Fixture {
     /// Adds the project `name`, with a task in it, and gives the id of the task.
     fn project_with_task(&mut self, name: &str, title: &str) -> i64 {
         project::add(&mut self.store, "tester", name, "an-owner/site").unwrap();
-        task::add_to(&mut self.store, "tester", Some(name), title, "", None, &[])
-            .unwrap()
-            .id
+        task::add_to(
+            &mut self.store,
+            "tester",
+            Some(name),
+            title,
+            "",
+            None,
+            &[],
+            None,
+        )
+        .unwrap()
+        .id
     }
 }
 
@@ -67,5 +76,31 @@ fn an_event_about_a_project_links_to_the_project() {
     at(
         &f.page("/events"),
         "<a href=\"/projects/site\">project/site</a>",
+    );
+}
+
+#[test]
+fn the_page_of_a_project_lists_its_tasks_newest_first_whatever_their_priority() {
+    let mut f = fixture();
+    let older = f.project_with_task("site", "Older task");
+    let newer = task::add_to(
+        &mut f.store,
+        "tester",
+        Some("site"),
+        "Newer task",
+        "",
+        None,
+        &[],
+        None,
+    )
+    .unwrap()
+    .id;
+    task::prioritize(&mut f.store, "tester", newer, 5).unwrap();
+    task::prioritize(&mut f.store, "tester", older, -5).unwrap();
+    let page = f.page("/projects/site");
+    assert!(
+        at(&page, &format!("href=\"/tasks/{newer}\""))
+            < at(&page, &format!("href=\"/tasks/{older}\"")),
+        "{page}"
     );
 }
