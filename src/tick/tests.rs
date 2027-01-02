@@ -377,6 +377,8 @@ mod feedback;
 mod lost_runs;
 mod merges;
 mod output;
+mod pace;
+mod priority;
 mod projects;
 mod pull_request_states;
 mod questions;

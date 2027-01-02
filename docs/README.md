@@ -5,6 +5,7 @@
 - [Projects](projects.md)
 - [Routines](routines.md)
 - [Queue work with after](waits.md)
+- [Priority](priority.md)
 - [Objectives](objectives.md)
 - [The command `fab`](command.md)
 - [Tasks](tasks.md)

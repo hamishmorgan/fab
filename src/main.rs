@@ -176,14 +176,26 @@ enum TaskCommand {
         /// task while one of them is open.
         #[arg(long, value_delimiter = ',')]
         after: Vec<i64>,
+        /// The tick takes the open tasks with a higher priority first. The default is the priority
+        /// of the parent, or 0.
+        #[arg(long, allow_negative_numbers = true)]
+        priority: Option<i64>,
     },
-    /// List tasks, oldest first.
+    /// List tasks, the highest priority first, and the oldest first among tasks of the same
+    /// priority.
     List {
         #[arg(long, value_enum, default_value = "open")]
         state: task::States,
     },
     /// Show a task, its decisions, its session, its runs, and the state of its pull request.
     Show { id: i64 },
+    /// Give an open task a new priority. The tick takes the open tasks with a higher priority
+    /// first.
+    Priority {
+        id: i64,
+        #[arg(allow_negative_numbers = true)]
+        priority: i64,
+    },
     /// Mark an open task as done: its work happened.
     Done { id: i64 },
     /// Make an open task wait for other tasks.
@@ -399,6 +411,7 @@ fn run(cli: Cli) -> Result<()> {
                 parent,
                 project,
                 after,
+                priority,
             } => print(&task::add_to(
                 &mut store,
                 actor()?,
@@ -407,9 +420,13 @@ fn run(cli: Cli) -> Result<()> {
                 &body,
                 parent,
                 &after,
+                priority,
             )?),
             TaskCommand::List { state } => print(&task::list(&store, state)?),
             TaskCommand::Show { id } => print(&task::show(&store, id)?),
+            TaskCommand::Priority { id, priority } => {
+                print(&task::prioritize(&mut store, actor()?, id, priority)?)
+            }
             TaskCommand::Done { id } => print(&task::done(&mut store, actor()?, id)?),
             TaskCommand::Wait { id, after } => print(&wait::add(&mut store, actor()?, id, &after)?),
             TaskCommand::Unwait { id, after } => {

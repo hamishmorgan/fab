@@ -16,6 +16,7 @@ impl Fab {
             "The body.",
             None,
             &[],
+            None,
         )
         .unwrap()
         .id
@@ -117,6 +118,7 @@ fn a_project_whose_forge_fails_stops_only_its_own_tasks() {
         "",
         None,
         &[],
+        None,
     )
     .unwrap();
     let lost = 1;

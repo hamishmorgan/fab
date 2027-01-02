@@ -33,7 +33,13 @@ pub struct Task {
     /// The actor of the `task.added` event of the task, who added it. None if the store has no
     /// such event.
     pub actor: Option<String>,
+    /// The tick takes the open tasks with a higher priority first, and the tasks of the same
+    /// priority in the order of their ids.
+    pub priority: i64,
 }
+
+/// The priority of a task that gets no priority and has no parent, such as a task of a routine.
+pub const DEFAULT_PRIORITY: i64 = 0;
 
 /// A task, the decisions that it asked for, its session, its runs, and the state and the review of
 /// its pull request.
@@ -64,7 +70,7 @@ pub enum States {
 }
 
 /// The columns of a task, from the table `tasks`, its waits, its role, and its actor.
-const COLUMNS: &str = "id, parent, title, body, state, created_at, routine, project,
+const COLUMNS: &str = "id, parent, title, body, state, created_at, routine, project, priority,
      (SELECT json_group_array(after) FROM
        (SELECT after FROM waits WHERE waits.task = tasks.id ORDER BY after)),
      state = 'open' AND EXISTS (SELECT 1 FROM waits JOIN tasks AS t ON t.id = waits.after
@@ -76,7 +82,7 @@ const COLUMNS: &str = "id, parent, title, body, state, created_at, routine, proj
        ORDER BY id LIMIT 1)";
 
 /// Adds an open task that waits for the tasks in `after`, in the project of its parent, or in the
-/// fab: see [`add_to`].
+/// fab, with the priority of its parent, or the default: see [`add_to`].
 pub fn add(
     store: &mut Store,
     actor: &str,
@@ -85,11 +91,13 @@ pub fn add(
     parent: Option<i64>,
     after: &[i64],
 ) -> Result<Task> {
-    add_to(store, actor, None, title, body, parent, after)
+    add_to(store, actor, None, title, body, parent, after, None)
 }
 
-/// Adds an open task that waits for the tasks in `after`, in `project`. With no project, the task
-/// is in the project of its parent, or in the fab.
+/// Adds an open task that waits for the tasks in `after`, in `project`, with `priority`. With no
+/// project, the task is in the project of its parent, or in the fab. With no priority, the task
+/// has the priority of its parent, or [`DEFAULT_PRIORITY`].
+#[allow(clippy::too_many_arguments)]
 pub fn add_to(
     store: &mut Store,
     actor: &str,
@@ -98,6 +106,7 @@ pub fn add_to(
     body: &str,
     parent: Option<i64>,
     after: &[i64],
+    priority: Option<i64>,
 ) -> Result<Task> {
     store.change(|tx| {
         if let Some(parent) = parent {
@@ -106,12 +115,14 @@ pub fn add_to(
         if let Some(project) = project {
             crate::project::get_in(tx, project)?;
         }
-        insert(tx, actor, title, body, parent, after, None, project)
+        insert(
+            tx, actor, title, body, parent, after, None, project, priority,
+        )
     })
 }
 
 /// Adds an open task that waits for the tasks in `after`, in a transaction. A task from a routine
-/// gives the routine. The project is as in [`add_to`].
+/// gives the routine. The project and the priority are as in [`add_to`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert(
     tx: &Transaction,
@@ -122,15 +133,21 @@ pub(crate) fn insert(
     after: &[i64],
     routine: Option<i64>,
     project: Option<&str>,
+    priority: Option<i64>,
 ) -> Result<Task> {
-    let project = match (project, parent) {
+    let parent_task = parent.map(|p| get_in(tx, p)).transpose()?;
+    let project = match (project, &parent_task) {
         (Some(project), _) => project.to_string(),
-        (None, Some(parent)) => get_in(tx, parent)?.project,
+        (None, Some(parent)) => parent.project.clone(),
         (None, None) => crate::project::FAB.to_string(),
     };
+    let priority = priority
+        .or(parent_task.map(|p| p.priority))
+        .unwrap_or(DEFAULT_PRIORITY);
     tx.execute(
-        "INSERT INTO tasks (parent, title, body, routine, project) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![parent, title, body, routine, project],
+        "INSERT INTO tasks (parent, title, body, routine, project, priority)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![parent, title, body, routine, project, priority],
     )?;
     let id = tx.last_insert_rowid();
     for &a in after {
@@ -138,6 +155,7 @@ pub(crate) fn insert(
     }
     let mut data = json!({
         "title": title, "body": body, "parent": parent, "after": after, "project": project,
+        "priority": priority,
     });
     if let Some(routine) = routine {
         data["routine"] = json!(routine);
@@ -199,6 +217,20 @@ pub fn edit(
     })
 }
 
+/// Gives an open task a new priority. The event keeps the old and the new priority.
+pub fn prioritize(store: &mut Store, actor: &str, id: i64, priority: i64) -> Result<Task> {
+    store.change(|tx| {
+        let old = open_in(tx, id)?;
+        tx.execute(
+            "UPDATE tasks SET priority = ?1 WHERE id = ?2",
+            params![priority, id],
+        )?;
+        let data = json!({"old": old.priority, "new": priority});
+        event::record(tx, actor, "task.prioritized", &subject(id), &data)?;
+        get_in(tx, id)
+    })
+}
+
 /// Moves an open task to `state`, and records the event `task.<state>` with `data`.
 fn close(store: &mut Store, actor: &str, id: i64, state: &str, data: &Value) -> Result<Task> {
     store.change(|tx| {
@@ -234,10 +266,11 @@ fn open_in(tx: &Transaction, id: i64) -> Result<Task> {
     Ok(task)
 }
 
-/// The tasks in `states`, oldest first.
+/// The tasks in `states`, the highest priority first, and the oldest first among the tasks of the
+/// same priority.
 pub fn list(store: &Store, states: States) -> Result<Vec<Task>> {
     let mut stmt = store.conn().prepare(&format!(
-        "SELECT {COLUMNS} FROM tasks WHERE ?1 IS NULL OR state = ?1 ORDER BY id"
+        "SELECT {COLUMNS} FROM tasks WHERE ?1 IS NULL OR state = ?1 ORDER BY priority DESC, id"
     ))?;
     let rows = stmt.query_map([state(states)], from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -341,10 +374,11 @@ fn from_row(row: &Row) -> rusqlite::Result<Task> {
         created_at: row.get(5)?,
         routine: row.get(6)?,
         project: row.get(7)?,
-        after: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
-        waiting: row.get(9)?,
-        role: row.get(10)?,
-        actor: row.get(11)?,
+        priority: row.get(8)?,
+        after: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
+        waiting: row.get(10)?,
+        role: row.get(11)?,
+        actor: row.get(12)?,
     })
 }
 

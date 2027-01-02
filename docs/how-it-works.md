@@ -7,7 +7,7 @@
    The tick does not add a subtask again while an open subtask of the same task has its title.
    The first prompt of a builder tells it to add a task only when no open task, in `fab task list`, and no commit on the default branch, in `git log origin/HEAD`, already does its work, and, except in an assessment, to add no task for work that its own change does.
 2. The loop runs `fab tick`, and then pauses for a minute.
-   The tick fires the routines that are due, and then starts a builder agent in a sandbox for each open task that does not [wait](waits.md), up to the number of slots (`FAB_SLOTS`, 2 by default, any number from 1 up), the most runs at the same time.
+   The tick fires the routines that are due, and then starts a builder agent in a sandbox for each open task that does not [wait](waits.md), in the order of their [priority](priority.md), up to the number of slots (`FAB_SLOTS`, 2 by default, any number from 1 up), the most runs at the same time, or fewer when the fab uses a [usage limit](limits.md) too fast.
    The tick opens a pull request with the commits of the builder.
 3. CI runs the checks, and then the review.
    The tick resumes the builder with the failed checks, the blocking findings, and conflicts.

@@ -82,7 +82,8 @@ fn a_wait_can_be_added_and_removed_on_an_open_task_and_records_events() {
             (
                 "task.added",
                 &serde_json::json!({
-                    "title": "Two", "body": "", "parent": null, "after": [], "project": "fab"
+                    "title": "Two", "body": "", "parent": null, "after": [], "project": "fab",
+                    "priority": 0
                 })
             ),
             ("task.waited", &serde_json::json!({"after": 1})),
