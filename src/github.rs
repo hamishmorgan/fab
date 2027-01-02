@@ -98,9 +98,12 @@ impl Forge for GitHub {
     fn pull_request(&self, number: i64) -> Result<gate::PullRequest> {
         let pr = self.view(
             number,
-            "state,isDraft,mergeable,statusCheckRollup,headRefOid,commits",
+            "state,isDraft,mergeable,statusCheckRollup,headRefOid,baseRefName,commits",
         )?;
         let head = pr["headRefOid"].as_str().unwrap_or_default().to_string();
+        let base = pr["baseRefName"]
+            .as_str()
+            .context("the pull request has no base branch")?;
         let check = rollup(&pr, "CheckRun", "name", "Checks");
         let checks_outcome = match check {
             None => Outcome::None,
@@ -126,7 +129,7 @@ impl Forge for GitHub {
         let behind: i64 = self
             .gh(&[
                 "api",
-                &format!("repos/{}/compare/main...{head}", self.repo),
+                &compare(&self.repo, base, &head),
                 "--jq",
                 ".behind_by",
             ])?
@@ -376,6 +379,12 @@ impl Forge for GitHub {
     }
 }
 
+/// The path in the API of GitHub that compares the head of a pull request with its base branch.
+/// It is the same branch that update-branch merges.
+fn compare(repo: &str, base: &str, head: &str) -> String {
+    format!("repos/{repo}/compare/{base}...{head}")
+}
+
 /// The id of the run of a workflow, from its URL, such as
 /// `https://github.com/o/r/actions/runs/123/job/456`.
 fn run_id(url: &str) -> &str {
@@ -529,6 +538,14 @@ mod tests {
         assert_eq!(run_id(runs), "123");
         assert_eq!(run_id(&format!("{runs}/job/456")), "123");
         assert_eq!(run_id("https://example.com/"), "");
+    }
+
+    #[test]
+    fn the_compare_of_a_pull_request_is_with_its_base_branch() {
+        assert_eq!(
+            compare("o/r", "release", "abc"),
+            "repos/o/r/compare/release...abc"
+        );
     }
 
     #[test]
