@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 anyhow = "1.0.105"
+libc = "0.2.192"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 rusqlite = { version = "0.44.0", features = ["backup", "bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }

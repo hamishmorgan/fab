@@ -7,6 +7,10 @@
 //! writable. The mirror is read-only, so that the run can fetch the branch of the task and the newest
 //! default branch. The builder gets no GitHub credentials. The network is open.
 //!
+//! The sandbox has its own process ids. Its first process ends when the script in the sandbox ends,
+//! and when the script outside the sandbox ends, with `--die-with-parent`. The kernel then ends each
+//! other process of the sandbox, so no process of the agent lives on after its run.
+//!
 //! The sandbox also hides the home of the fab, where the store and the runs are. It shows the
 //! [view](crate::view) of the run read-only instead, and the command `fab` of the tick on PATH, set
 //! to read the view and to refuse each change.
@@ -72,6 +76,18 @@ status=$?
 git -c core.hooksPath=/dev/null -c core.fsmonitor=false bundle create -q "$7/change.bundle" HEAD \
   --not origin/main 2> /dev/null || rm -f "$7/change.bundle"
 exit "$status"
+"#;
+
+/// The script outside the sandbox: it runs its arguments, and records the process id and the exit
+/// status, which `state` reads. It removes the view, at `$FAB_VIEW`, before it writes the exit
+/// status, so that it cannot remove the view of the next run. It never uses `$FAB_HOME`, which is
+/// for the command `fab` in the sandbox.
+const OUTER: &str = r#"
+echo $$ > "$RUN/pid"
+"$@" > "$RUN/transcript.jsonl" 2> "$RUN/agent.err"
+status=$?
+rm -rf "$FAB_VIEW"
+echo $status > "$RUN/exit"
 "#;
 
 impl Runner for Sandbox {
@@ -148,16 +164,6 @@ impl Runner for Sandbox {
         let flag = if resume { "--resume" } else { "--session-id" };
 
         // setsid -f starts the run in its own session, so the run lives on after the tick ends.
-        // The outer script records the process id and the exit status, which `state` reads. It
-        // removes the view before it writes the exit status, so that it cannot remove the view of
-        // the next run.
-        let outer = r#"
-echo $$ > "$RUN/pid"
-"$@" > "$RUN/transcript.jsonl" 2> "$RUN/agent.err"
-status=$?
-rm -rf "$FAB_HOME"
-echo $status > "$RUN/exit"
-"#;
         // The environment is new, and the token is only in it: arguments are visible to all users.
         let mut command = Command::new("setsid");
         command
@@ -175,7 +181,8 @@ echo $status > "$RUN/exit"
             .env("FAB_HOME", &view)
             .env("FAB_STORE", view.join("store.db"))
             .env("FAB_READ_ONLY", "1")
-            .args(["-f", "bash", "-c", outer, "run"])
+            .env("FAB_VIEW", &view)
+            .args(["-f", "bash", "-c", OUTER, "run"])
             .args([
                 "bwrap",
                 "--ro-bind",
@@ -231,6 +238,8 @@ echo $status > "$RUN/exit"
             .args(bind("--ro-bind", &prompt_file))
             .arg("--chdir")
             .arg(&clone)
+            // Only the outer script removes the view.
+            .args(["--unsetenv", "FAB_VIEW"])
             .args([
                 "--die-with-parent",
                 "--unshare-pid",
@@ -348,20 +357,40 @@ pub fn redact(text: &str, token: &str) -> String {
 /// The number of lines at the end of agent.err that the report of a run with no report gives.
 const ERR_LINES: usize = 20;
 
-/// The bundle of the new commits in the output directory `out` of a run, if the run made one.
+/// The file `name` in the output directory `out` of a run, open to read, if it exists.
 ///
-/// The builder writes `out`, and a process that the agent left running can replace the bundle
-/// after the script makes it. A link can point to a file of the host, and a FIFO blocks a read,
-/// so a bundle that is not a regular file is an error. The check does not follow a link, and
-/// does not open the file.
-pub fn bundle(out: &Path) -> Result<Option<PathBuf>> {
-    let path = out.join("change.bundle");
-    match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_file() => Ok(Some(path)),
-        Ok(_) => bail!("The file change.bundle is not a regular file."),
+/// The builder writes `out`. A link can point to a file of the host, and a FIFO blocks a read,
+/// so a file that is not a regular file is an error. The open does not follow a link and does
+/// not block, and the check uses the open file, so a process that replaces the file after the
+/// check does not change what the caller reads.
+pub fn open(out: &Path, name: &str) -> Result<Option<std::fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(out.join(name));
+    let not_regular = || anyhow::anyhow!("The file {name} is not a regular file.");
+    match file {
+        Ok(file) if file.metadata()?.is_file() => Ok(Some(file)),
+        Ok(_) => Err(not_regular()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).context("The file change.bundle cannot be read."),
+        // An open with O_NOFOLLOW of a link fails with ELOOP.
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Err(not_regular()),
+        Err(e) => Err(e).with_context(|| format!("The file {name} cannot be read.")),
     }
+}
+
+/// Copies the bundle of the new commits in the output directory `out` of a run to `copy`, if the
+/// run made one, and says if it did. Git reads the copy, which the builder cannot change. A bundle
+/// that is not a regular file is an error, as [`open`] says.
+pub fn bundle(out: &Path, copy: &Path) -> Result<bool> {
+    let Some(mut file) = open(out, "change.bundle")? else {
+        return Ok(false);
+    };
+    let mut to = std::fs::File::create(copy)
+        .with_context(|| format!("cannot make the copy {}", copy.display()))?;
+    std::io::copy(&mut file, &mut to).context("cannot copy the file change.bundle")?;
+    Ok(true)
 }
 
 /// What a run left: the final message of the agent, and the files in its output directory. A
@@ -423,7 +452,7 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
         };
     }
     // The run makes the bundle only when it has new commits.
-    match bundle(out) {
+    match open(out, "change.bundle") {
         Ok(bundle) => output.commits = bundle.is_some(),
         Err(e) => output.report.push_str(&format!("\n\n{e:#}")),
     }
@@ -435,26 +464,27 @@ fn output(dir: &Path, out: &Path, token: &str, exit: Option<i64>) -> Output {
     output
 }
 
-/// The JSON in the file `name` in the output directory `out`, if the file exists. The builder
-/// writes that directory, so a file that is not a regular file, such as a FIFO that blocks a read
-/// or a link to a file of the host, is not valid. A file that is not valid gives a note in
-/// `report`.
+/// The JSON in the file `name` in the output directory `out`, if the file exists. A file that
+/// [`open`] refuses, or that is not valid, gives a note in `report`.
 fn file<T: serde::de::DeserializeOwned>(
     out: &Path,
     name: &str,
     token: &str,
     report: &mut String,
 ) -> Option<T> {
-    let path = out.join(name);
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    let value = if meta.is_file() {
-        let text = std::fs::read_to_string(&path).ok()?;
-        serde_json::from_str(&redact(&text, token)).map_err(|e| e.to_string())
-    } else {
-        Err("it is not a regular file".to_string())
+    let value = match open(out, name) {
+        Ok(None) => return None,
+        Ok(Some(mut file)) => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut file, &mut text)
+                .map_err(anyhow::Error::from)
+                .and_then(|_| Ok(serde_json::from_str(&redact(&text, token))?))
+                .map_err(|e| format!("The file {name} is not valid: {e}"))
+        }
+        Err(e) => Err(format!("{e:#}")),
     };
     value
-        .inspect_err(|e| report.push_str(&format!("\n\nThe file {name} is not valid: {e}")))
+        .inspect_err(|e| report.push_str(&format!("\n\n{e}")))
         .ok()
 }
 
@@ -523,12 +553,12 @@ mod tests {
         assert!(
             output
                 .report
-                .contains("tasks.json is not valid: it is not a regular file")
+                .contains("The file tasks.json is not a regular file.")
         );
         assert!(
             output
                 .report
-                .contains("decision.json is not valid: it is not a regular file")
+                .contains("The file decision.json is not a regular file.")
         );
     }
 
@@ -548,10 +578,12 @@ mod tests {
         let out = dir.path().join("out");
         std::fs::create_dir(&out).unwrap();
         let path = out.join("change.bundle");
+        let copy = dir.path().join("copy.bundle");
         let host = dir.path().join("host");
-        std::fs::write(&host, "").unwrap();
+        std::fs::write(&host, "host").unwrap();
         std::os::unix::fs::symlink(&host, &path).unwrap();
-        assert!(bundle(&out).is_err(), "a link");
+        assert!(bundle(&out, &copy).is_err(), "a link");
+        assert!(!copy.exists(), "a copy of a link");
         let output = output(dir.path(), &out, "TOKEN-VALUE", Some(0));
         assert!(!output.commits);
         assert!(
@@ -562,13 +594,60 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let status = Command::new("mkfifo").arg(&path).status().unwrap();
         assert!(status.success());
-        // A read of a FIFO with no writer blocks, so the check must not open the file.
-        assert!(bundle(&out).is_err(), "a FIFO");
+        // A read of a FIFO with no writer blocks, so the check must not block.
+        assert!(bundle(&out, &copy).is_err(), "a FIFO");
         assert!(!super::output(dir.path(), &out, "TOKEN-VALUE", Some(0)).commits);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(bundle(&out).unwrap(), None);
-        std::fs::write(&path, "").unwrap();
-        assert_eq!(bundle(&out).unwrap(), Some(path));
+        assert!(!bundle(&out, &copy).unwrap());
+        std::fs::write(&path, "data").unwrap();
+        assert!(bundle(&out, &copy).unwrap());
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "data");
+    }
+
+    /// A process can replace a file of the output after the check. The read uses the file that
+    /// the check opened, not the path.
+    #[test]
+    fn a_file_of_the_output_is_read_from_the_file_that_the_check_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let path = out.join("tasks.json");
+        std::fs::write(&path, "checked").unwrap();
+        let mut file = open(&out, "tasks.json").unwrap().unwrap();
+        let host = dir.path().join("host");
+        std::fs::write(&host, "host").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&host, &path).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut file, &mut text).unwrap();
+        assert_eq!(text, "checked");
+        assert!(open(&out, "tasks.json").is_err(), "a link");
+        assert!(open(&out, "decision.json").unwrap().is_none());
+    }
+
+    /// The script of a run removes the view, and never the home of the fab, whatever `FAB_HOME`
+    /// is.
+    #[test]
+    fn the_script_of_a_run_removes_the_view_and_not_the_home_of_the_fab() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("fab");
+        let view = dir.path().join("view");
+        let run = dir.path().join("run");
+        for path in [&home, &view, &run] {
+            std::fs::create_dir(path).unwrap();
+        }
+        std::fs::write(home.join("store.db"), "").unwrap();
+        let status = Command::new("bash")
+            .env("RUN", &run)
+            .env("FAB_HOME", &home)
+            .env("FAB_VIEW", &view)
+            .args(["-c", OUTER, "run", "true"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(home.join("store.db").exists(), "the home of the fab");
+        assert!(!view.exists(), "the view");
+        assert_eq!(std::fs::read_to_string(run.join("exit")).unwrap(), "0\n");
     }
 
     #[test]
@@ -878,6 +957,23 @@ echo '{"type":"result","result":"Looked."}'
             String::from_utf8_lossy(&author.stdout).trim(),
             "a-bot <1+a-bot@users.noreply.github.com>"
         );
+    }
+
+    /// The sandbox has its own process ids, and its first process dies with the run. So no process
+    /// of the agent lives on after the run, to change the output after the tick reads it.
+    #[test]
+    #[ignore]
+    fn no_process_of_the_agent_lives_on_after_its_run() {
+        let late = "#!/usr/bin/env bash\ncat > /dev/null\n\
+                    setsid -f bash -c 'sleep 1; echo late > \"$FAB_OUT/late\"'\n\
+                    echo '{\"type\":\"result\",\"result\":\"Left.\"}'\n";
+        let (_root, sandbox, _seed) = setup(late);
+        let run = run(1);
+        sandbox.start(&run, "an-id", false, "Leave.").unwrap();
+        let (exit, output) = wait(&sandbox, &run);
+        assert_eq!((exit, output.report.as_str()), (Some(0), "Left."));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(!sandbox.layout.out(7, 1).join("late").exists());
     }
 
     #[test]
