@@ -53,6 +53,7 @@ fn a_read_only_fab_reads_the_store() {
         &["events"],
         &["run", "list"],
         &["decision", "show", "1"],
+        &["status"],
     ] {
         let (ok, out, err) = fab(home.path(), true, args);
         assert!(ok, "fab {args:?} failed: {err}");

@@ -62,6 +62,12 @@ impl Layout {
         self.task(task).join("change.bundle")
     }
 
+    /// The file of the end of the last tick, which the command `fab` writes after each tick: see
+    /// [`crate::status`].
+    pub fn last_tick(&self) -> PathBuf {
+        self.home.join("state").join("last-tick")
+    }
+
     /// The view of the fab that the builder of a task reads, which the runner makes again for each
     /// run: see [`crate::view`].
     pub fn view(&self, task: i64) -> PathBuf {
