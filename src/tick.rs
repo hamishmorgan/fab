@@ -462,18 +462,28 @@ const ASSESS_LIMITED: &str = "Your last run stopped at the usage limit of the su
 has reset. Continue the assessment that your last prompt asked for. Commit nothing, write \
 $FAB_OUT/assessment.json, and stop. Your final message is your report.";
 
+/// The start of each prompt that resumes a run that the host lost.
+macro_rules! lost_start {
+    () => {
+        "Your last run was lost: it ended with no exit status, for example because something \
+outside the fab stopped it. Code took nothing of its output: it pushed no commits, and read no \
+files from $FAB_OUT, which is a new directory for each run. "
+    };
+}
+
 /// The prompt that resumes a run that the host lost.
-const LOST_PROMPT: &str = "Your last run was lost: it ended with no exit status, for example because \
-something outside the fab stopped it. Code took nothing of its output: it pushed no commits, and \
-read no files from $FAB_OUT, which is a new directory for each run. Continue the work that your \
-last prompt asked for, and write again to $FAB_OUT each file that the work needs. Commit, run \
-checks/all.sh, and stop. Your final message is your report.";
+const LOST_PROMPT: &str = concat!(
+    lost_start!(),
+    "Continue the work that your last prompt asked for, and write again to $FAB_OUT each file \
+that the work needs. Commit, run checks/all.sh, and stop. Your final message is your report."
+);
 
 /// The prompt that resumes an assessment that the host lost.
-const ASSESS_LOST_PROMPT: &str = "Your last run was lost: it ended with no exit status, for example \
-because something outside the fab stopped it. Code took nothing of its output, and $FAB_OUT is a \
-new directory for each run. Continue the assessment that your last prompt asked for. Commit \
-nothing, write $FAB_OUT/assessment.json, and stop. Your final message is your report.";
+const ASSESS_LOST_PROMPT: &str = concat!(
+    lost_start!(),
+    "Continue the assessment that your last prompt asked for. Commit nothing, write \
+$FAB_OUT/assessment.json, and stop. Your final message is your report."
+);
 
 /// The report of the agent says that it stopped at a usage limit, for example
 /// "You've hit your 5-hour limit · resets 8:50pm (Europe/London)". The agent gives the reset
