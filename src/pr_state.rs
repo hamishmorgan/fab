@@ -44,7 +44,8 @@ pub enum Approval {
 /// Records the state of pull request `pr` of `task`, as the forge gives it in `forge`, if it
 /// differs from the newest state that the store has. `blocking` gives the number of blocking
 /// findings of the review of the head. It is called only for a review that failed, and only
-/// when the rest of the state changed, so that the tick does not ask the forge on each tick.
+/// when the rest of the state changed or the number is not known yet, so that the tick does not
+/// ask the forge on each tick.
 pub fn record(
     store: &mut Store,
     actor: &str,
@@ -73,18 +74,23 @@ pub fn record(
     };
     let old = newest(store, task)?;
     // The review of one commit gives one number of blocking findings, so the rest of the state
-    // says whether the state changed.
-    if let Some(old) = old
-        && old
-            == (State {
-                blocking: old.blocking,
-                ..state.clone()
-            })
-    {
+    // says whether the state changed. A number that the forge did not give yet, for example
+    // because the comment of the review was not there, is read again.
+    let same = old.as_ref().is_some_and(|old| {
+        *old == State {
+            blocking: old.blocking,
+            ..state.clone()
+        }
+    });
+    let counted = old.as_ref().is_some_and(|old| old.blocking.is_some());
+    if same && (counted || state.review != Outcome::Failure) {
         return Ok(());
     }
     if state.review == Outcome::Failure {
         state.blocking = blocking()?;
+    }
+    if same && state.blocking.is_none() {
+        return Ok(());
     }
     let data = serde_json::to_value(&state)?;
     store.change(|tx| event::record(tx, actor, KIND, &task::subject(task), &data))

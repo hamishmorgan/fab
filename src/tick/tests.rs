@@ -1811,4 +1811,24 @@ fn the_state_of_a_failed_review_gives_its_blocking_findings_which_the_tick_reads
     assert_eq!(*fab.forge.blocking_reads.borrow(), vec!["h1".to_string()]);
 }
 
+#[test]
+fn a_count_of_blocking_findings_that_the_forge_did_not_give_is_read_again() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.review = Outcome::Failure);
+    fab.tick();
+    // The comment of the review comes after the first read.
+    fab.forge.blocking.borrow_mut().insert("h1".into(), 2);
+    fab.end(task, None, Fab::report("I disagree with the finding."));
+    fab.tick();
+    fab.tick();
+    let unknown = state("h1", "success", "failure", json!(null));
+    let mut counted = unknown.clone();
+    counted["blocking"] = json!(2);
+    assert_eq!(fab.states(task)[1..], [unknown, counted]);
+    assert_eq!(
+        *fab.forge.blocking_reads.borrow(),
+        vec!["h1".to_string(); 2]
+    );
+}
+
 mod projects;
