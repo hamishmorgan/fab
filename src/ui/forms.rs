@@ -1,8 +1,8 @@
 //! The forms of the UI, and the actions that their posts take: answer a decision; add, edit,
-//! finish, and drop a task, and make it wait or end its waits; add, stop, and start a routine; add
-//! and retire an objective; add a project; and end the pause at the usage limit. Each action calls
-//! the same function of the library as the command `fab`, with the actor `owner`, and a post
-//! changes nothing that the command cannot change.
+//! prioritize, finish, and drop a task, and make it wait or end its waits; add, stop, and start a
+//! routine; add and retire an objective; add a project; and end the pause at the usage limit. Each
+//! action calls the same function of the library as the command `fab`, with the actor `owner`, and
+//! a post changes nothing that the command cannot change.
 //!
 //! Only a request with the key of the owner, as [`login`] says, gets the forms or changes the store.
 //!
@@ -95,6 +95,16 @@ impl Form {
             .transpose()
     }
 
+    /// The whole number in the field `name`, or none if it is empty.
+    fn number(&self, name: &str) -> Result<Option<i64>> {
+        self.optional(name)
+            .map(|n| {
+                n.parse()
+                    .with_context(|| format!("{name} is not a whole number: {n:?}"))
+            })
+            .transpose()
+    }
+
     /// The ids in the field `name`, separated by commas.
     fn ids(&self, name: &str) -> Result<Vec<i64>> {
         self.get(name)
@@ -164,6 +174,7 @@ impl Ui {
                 form.get("body"),
                 form.id("parent")?,
                 &form.ids("after")?,
+                form.number("priority")?,
             )?),
             Action::Edit(id) => {
                 // Only the changed text goes in the edit, so that its event has only real changes.
@@ -172,6 +183,12 @@ impl Ui {
                 let title = changed("title", &old.title);
                 let body = changed("body", &old.body);
                 task(task::edit(store, OWNER, id, title, body)?)
+            }
+            Action::Priority(id) => {
+                let priority = form
+                    .number("priority")?
+                    .context("a priority needs a number")?;
+                task(task::prioritize(store, OWNER, id, priority)?)
             }
             Action::Done(id) => task(task::done(store, OWNER, id)?),
             Action::Drop(id) => task(task::drop(store, OWNER, id, form.get("reason"))?),
@@ -211,6 +228,7 @@ enum Action {
     Answer(i64),
     Add,
     Edit(i64),
+    Priority(i64),
     Done(i64),
     Drop(i64),
     Wait(i64),
@@ -241,6 +259,7 @@ impl Action {
         match (kind, verb) {
             ("decisions", "answer") => Some(Action::Answer(id)),
             ("tasks", "edit") => Some(Action::Edit(id)),
+            ("tasks", "priority") => Some(Action::Priority(id)),
             ("tasks", "done") => Some(Action::Done(id)),
             ("tasks", "drop") => Some(Action::Drop(id)),
             ("tasks", "wait") => Some(Action::Wait(id)),

@@ -62,6 +62,7 @@ fn a_task_from_a_routine_is_a_normal_task_with_a_link_to_its_routine() {
         ("Look", "Look at it.")
     );
     assert_eq!((task.state.as_str(), task.routine), ("open", Some(routine)));
+    assert_eq!(task.priority, task::DEFAULT_PRIORITY);
     let filter = event::Filter {
         subject: Some(task::subject(task.id)),
         ..Default::default()
@@ -245,7 +246,10 @@ fn the_store_gives_a_schedule_to_an_objective_whose_only_routine_has_an_event_tr
         .unwrap()
         .id;
     // The store is at the version before the step that gives the schedule.
-    store.conn().pragma_update(None, "user_version", 7).unwrap();
+    store
+        .conn()
+        .execute_batch("ALTER TABLE tasks DROP COLUMN priority; PRAGMA user_version = 7;")
+        .unwrap();
     drop(store);
     let mut store = Store::open(&dir.path().join("store.db")).unwrap();
     let changed = show(&store, routine).unwrap().routine;

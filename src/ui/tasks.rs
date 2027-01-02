@@ -46,7 +46,7 @@ pub fn page(
     let tasks = task::summaries(store, states, before, PAGE + 1)?;
     let older = tasks.len() > PAGE as usize;
     let page = &tasks[..tasks.len().min(PAGE as usize)];
-    html.raw("<table><tr><th>Task</th><th>Project</th><th>State</th><th>Role</th><th>Added by</th><th>Parent</th><th>Added</th><th>Done</th><th>Pull request</th></tr>\n");
+    html.raw("<table><tr><th>Task</th><th>Project</th><th>State</th><th>Priority</th><th>Role</th><th>Added by</th><th>Parent</th><th>Added</th><th>Done</th><th>Pull request</th></tr>\n");
     for s in page {
         let t = &s.task;
         html.raw("<tr><td>");
@@ -55,6 +55,8 @@ pub fn page(
         parts::project_link(&mut html, &t.project);
         html.raw("</td><td>")
             .text(&t.state)
+            .raw("</td><td>")
+            .text(&t.priority.to_string())
             .raw("</td><td>")
             .text(&t.role)
             .raw("</td><td>")
@@ -92,7 +94,8 @@ pub fn page(
              <p><label>Body<br><textarea name=\"body\" rows=\"10\" cols=\"80\"></textarea></label></p>\
              <p><label>Parent <input name=\"parent\" size=\"6\"></label> \
              <label>Project <input name=\"project\" size=\"12\"></label> \
-             <label>Waits for <input name=\"after\" size=\"20\" placeholder=\"6, 7\"></label></p>\
+             <label>Waits for <input name=\"after\" size=\"20\" placeholder=\"6, 7\"></label> \
+             <label>Priority <input name=\"priority\" size=\"6\"></label></p>\
              <p><button>Add</button></p></form>\n",
         );
     }

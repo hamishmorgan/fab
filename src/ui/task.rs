@@ -16,7 +16,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
     };
     let mut html = Html::new(&ui.token);
     html.raw("<p>")
-        .text(&format!("State: {}. ", t.state))
+        .text(&format!("State: {}. Priority: {}. ", t.state, t.priority))
         .text(if t.waiting {
             "The task waits for tasks that are open, so the tick takes no step for it. "
         } else {
@@ -125,7 +125,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
     Ok(Some(html.page(&format!("Task {id}: {}", t.title))))
 }
 
-/// The forms that edit, finish, drop, and change the waits of the open task `t`.
+/// The forms that edit, prioritize, finish, drop, and change the waits of the open task `t`.
 fn change(html: &mut Html, ui: &Ui, t: &task::Task) {
     html.raw("<h2>Change the task</h2>\n");
     forms::start(html, ui, &format!("/tasks/{}/edit", t.id));
@@ -134,6 +134,13 @@ fn change(html: &mut Html, ui: &Ui, t: &task::Task) {
         .raw("\"></label></p><p><label>Body<br><textarea name=\"body\" rows=\"10\" cols=\"80\">\n")
         .text(&t.body)
         .raw("</textarea></label></p><p><button>Edit</button></p></form>\n");
+    forms::start(html, ui, &format!("/tasks/{}/priority", t.id));
+    html.raw("<p><label>Priority <input name=\"priority\" value=\"")
+        .text(&t.priority.to_string())
+        .raw(
+            "\" size=\"6\" required></label> \
+             <button>Set: a higher priority goes first</button></p></form>\n",
+        );
     forms::start(html, ui, &format!("/tasks/{}/done", t.id));
     html.raw("<p><button>Done: its work happened</button></p></form>\n");
     forms::start(html, ui, &format!("/tasks/{}/drop", t.id));
