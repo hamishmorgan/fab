@@ -2,7 +2,7 @@
 //! that ended last read it from the agent.
 
 use super::html::Html;
-use crate::{Store, limits};
+use crate::{Store, limits, status};
 use anyhow::Result;
 
 /// The table of the newest state of each usage limit, or a paragraph that says that no run
@@ -25,12 +25,7 @@ pub fn table(html: &mut Html, store: &Store) -> Result<()> {
         "<table><tr><th>Limit</th><th>Used</th><th>Resets at</th><th>Status</th><th>Read by</th></tr>\n",
     );
     for r in &readings {
-        // The agent gives the time of the reset in seconds since 1970, and SQLite formats it.
-        let resets: String = store.conn().query_row(
-            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')",
-            [r.limit.resets_at as i64],
-            |row| row.get(0),
-        )?;
+        let resets = status::time(store, r.limit.resets_at)?;
         html.raw("<tr><td>")
             .text(&r.limit.window)
             .raw("</td><td>")
