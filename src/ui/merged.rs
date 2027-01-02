@@ -5,7 +5,8 @@
 //! A change merged when its task has the event `pr.merged`, which the tick records when it
 //! merges, or `pr.ended`, which the tick records when it finds the pull request merged. The
 //! change needed the owner when its task asked a decision, or waited for an approval of the
-//! owner on GitHub, which the event `pr.review_requested` records.
+//! owner on GitHub, which the event `pr.review_requested` records, or the owner accepted it in
+//! place of a passing review, which the event `pr.accepted` records.
 
 use super::html::Html;
 use super::{Ui, parts};
@@ -34,6 +35,7 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
     let ended = kind("run.ended")?;
     let asked = kind("decision.asked")?;
     let approvals = kind("pr.review_requested")?;
+    let acceptances = kind("pr.accepted")?;
     let tasks = task::list(store, task::States::All)?;
     let mut html = Html::new(&ui.token);
     if merges.is_empty() {
@@ -67,7 +69,8 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
             .filter_map(|e| e.subject.strip_prefix("decision/")?.parse().ok())
             .collect();
         let approval = approvals.iter().any(|e| e.subject == merge.subject);
-        if decisions.is_empty() && !approval {
+        let acceptance = acceptances.iter().any(|e| e.subject == merge.subject);
+        if decisions.is_empty() && !approval && !acceptance {
             html.raw("No");
         } else {
             html.raw("Yes:");
@@ -77,6 +80,9 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
             }
             if approval {
                 html.raw(" an approval of the owner on GitHub");
+            }
+            if acceptance {
+                html.raw(" an acceptance of the owner on GitHub");
             }
         }
         html.raw("</td></tr>\n");

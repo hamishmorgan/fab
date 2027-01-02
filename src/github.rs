@@ -182,12 +182,18 @@ impl Forge for GitHub {
             Some("PENDING" | "EXPECTED") => Outcome::Pending,
             Some(_) => Outcome::Error,
         };
-        let review_at = match review_outcome {
-            Outcome::Error => self
+        // When the review ended with an error or with blocking findings.
+        let ended_at = match review_outcome {
+            Outcome::Error | Outcome::Failure => self
                 .review_status(&head)?
                 .and_then(|s| s["updated_at"].as_str().and_then(seconds))
                 .unwrap_or(0),
             _ => 0,
+        };
+        let review_at = if review_outcome == Outcome::Error {
+            ended_at
+        } else {
+            0
         };
         let behind: i64 = self
             .gh(&[
@@ -212,6 +218,10 @@ impl Forge for GitHub {
             &format!("repos/{}/pulls/{number}/reviews", self.repo),
         ])?)?;
         let approval = approved(&reviews, &self.owner, &head);
+        let acceptance = match review_outcome {
+            Outcome::Failure => accepted(&reviews, &self.owner, &head, ended_at),
+            _ => None,
+        };
         let committed = pr["commits"]
             .as_array()
             .and_then(|c| c.last())
@@ -233,6 +243,7 @@ impl Forge for GitHub {
             level,
             head,
             approved: approval,
+            accepted: acceptance,
             age: crate::now().saturating_sub(committed),
             review_at,
         })
@@ -361,6 +372,25 @@ impl Forge for GitHub {
         Ok(())
     }
 
+    fn accept(&self, number: i64, head: &str) -> Result<()> {
+        // The ruleset requires the status Review, so GitHub merges only after it is a success.
+        self.gh(&[
+            "api",
+            "-X",
+            "POST",
+            &format!("repos/{}/statuses/{head}", self.repo),
+            "-f",
+            "state=success",
+            "-f",
+            "context=Review",
+            "-f",
+            "description=Accepted by the owner in place of a passing review",
+            "-f",
+            &format!("target_url=https://github.com/{}/pull/{number}", self.repo),
+        ])?;
+        Ok(())
+    }
+
     fn rerun_review(&self, head: &str) -> Result<()> {
         let url = self
             .review_status(head)?
@@ -483,6 +513,21 @@ fn updated(result: Result<String>) -> Result<Update> {
 /// The head, if the newest review by `owner` that approves or rejects is an approval of the
 /// commit `head`. `reviews` has the pages of reviews of a pull request, as `--slurp` gives them.
 fn approved(reviews: &Value, owner: &str, head: &str) -> Option<String> {
+    approval(reviews, owner, head).map(|_| head.to_string())
+}
+
+/// The head, if [`approved`] gives it, and the owner submitted that review after `failed`, the
+/// time in seconds since 1970 when the review of `head` found blocking findings. An approval
+/// from before the findings does not accept them.
+fn accepted(reviews: &Value, owner: &str, head: &str, failed: u64) -> Option<String> {
+    let at = approval(reviews, owner, head)?["submitted_at"]
+        .as_str()
+        .and_then(seconds)?;
+    (failed > 0 && at > failed).then(|| head.to_string())
+}
+
+/// The newest review by `owner` that approves or rejects, if it approves the commit `head`.
+fn approval<'a>(reviews: &'a Value, owner: &str, head: &str) -> Option<&'a Value> {
     let last = reviews
         .as_array()?
         .iter()
@@ -490,7 +535,7 @@ fn approved(reviews: &Value, owner: &str, head: &str) -> Option<String> {
         .flatten()
         .filter(|r| r["user"]["login"] == owner)
         .rfind(|r| r["state"] != "COMMENTED" && r["state"] != "PENDING")?;
-    (last["state"] == "APPROVED" && last["commit_id"] == head).then(|| head.to_string())
+    (last["state"] == "APPROVED" && last["commit_id"] == head).then_some(last)
 }
 
 /// The trust level of the change from the default branch to `head`, in a repository that has
@@ -670,6 +715,35 @@ mod tests {
             .unwrap()
             .trim()
             .to_string()
+    }
+
+    #[test]
+    fn only_an_approval_after_the_failed_review_accepts() {
+        let review = |state: &str, at: &str| serde_json::json!({"user": {"login": "owner"}, "state": state, "commit_id": "h1", "submitted_at": at});
+        let failed = seconds("2027-01-02T10:00:00Z").unwrap();
+        let after = serde_json::json!([[review("APPROVED", "2027-01-02T10:05:00Z")]]);
+        assert_eq!(accepted(&after, "owner", "h1", failed), Some("h1".into()));
+        let before = serde_json::json!([[review("APPROVED", "2027-01-02T09:55:00Z")]]);
+        assert_eq!(
+            accepted(&before, "owner", "h1", failed),
+            None,
+            "the owner did not see the findings"
+        );
+        assert_eq!(
+            accepted(&after, "owner", "h2", failed),
+            None,
+            "another head"
+        );
+        assert_eq!(
+            accepted(&after, "owner", "h1", 0),
+            None,
+            "no time of the failure"
+        );
+        let rejected = serde_json::json!([[
+            review("APPROVED", "2027-01-02T10:05:00Z"),
+            review("CHANGES_REQUESTED", "2027-01-02T10:06:00Z")
+        ]]);
+        assert_eq!(accepted(&rejected, "owner", "h1", failed), None);
     }
 
     #[test]

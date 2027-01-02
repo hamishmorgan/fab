@@ -71,6 +71,9 @@ fn the_merged_page_says_whether_each_change_needed_the_owner() {
     let approved = f.task("Change with an approval", "", None);
     f.pr_event(approved, "pr.review_requested", 3);
     f.pr_event(approved, "pr.merged", 3);
+    let accepted = f.task("Change with an acceptance", "", None);
+    f.pr_event(accepted, "pr.accepted", 4);
+    f.pr_event(accepted, "pr.merged", 4);
     let page = f.page("/merged");
     at(&row(&page, alone), "<td>No</td>");
     let asked_row = row(&page, asked);
@@ -79,6 +82,9 @@ fn the_merged_page_says_whether_each_change_needed_the_owner() {
     let approved_row = row(&page, approved);
     at(&approved_row, "Yes");
     at(&approved_row, "an approval of the owner");
+    let accepted_row = row(&page, accepted);
+    at(&accepted_row, "Yes");
+    at(&accepted_row, "an acceptance of the owner");
 }
 
 #[test]

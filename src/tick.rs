@@ -44,6 +44,9 @@ pub trait Forge {
     fn rerun_review(&self, head: &str) -> Result<()>;
     /// Brings the mirror, which each sandbox fetches, up to date with the forge.
     fn fetch(&self) -> Result<()>;
+    /// Sets the status of the review of the commit `head` of a pull request to success, because
+    /// the owner accepted that commit in place of a passing review.
+    fn accept(&self, number: i64, head: &str) -> Result<()>;
 }
 
 /// The forges of the repositories of the projects.
@@ -415,6 +418,12 @@ fn step(
         }
         // The tick replaced the step RerunReview above.
         Step::Wait(_) | Step::RerunReview => {}
+        Step::Accept => {
+            // The status of the review is then a success, so the next tick merges, and records
+            // no second acceptance.
+            forge.accept(pr, &head)?;
+            record(store, id, "pr.accepted", json!({"pr": pr, "head": head}))?;
+        }
         Step::FixChecks | Step::FixReview | Step::FixConflict => {
             if session.fed_head.as_deref() == Some(head.as_str()) {
                 // For a short time after a push, the forge can give the head from before it. The

@@ -4,8 +4,8 @@
 //! store, not labels, so the gate reads no labels.
 //!
 //! One merge at a time, and the step [`Step::Update`], make a merge queue: each change merges only
-//! after the checks and the review pass on top of the newest default branch. The README says why
-//! the fab does not use the merge queue of GitHub.
+//! after the checks pass, and the review passes or the owner accepts the change, on top of the
+//! newest default branch. The README says why the fab does not use the merge queue of GitHub.
 
 use crate::trust::Level;
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,8 @@ pub struct PullRequest {
     /// The commit that the owner approved in a review on the forge, if any. An approval counts only for that
     /// commit: any later commit, also a commit from [`Step::Update`], needs a new approval.
     pub approved: Option<String>,
+    /// The commit that the owner accepted in place of a passing review, if any.
+    pub accepted: Option<String>,
     /// The seconds since the newest commit of the pull request.
     pub age: u64,
     /// When the review ended with an error, in seconds since 1970, or 0 if it did not.
@@ -79,6 +81,9 @@ pub enum Step {
     /// The review ended with an error, which says nothing about the change: the review runs
     /// again.
     RerunReview,
+    /// The review has blocking findings, and the owner accepts the newest commit in place of a
+    /// passing review: code records the acceptance, and sets the status of the review to success.
+    Accept,
     /// The change needs the owner: a decision. The text is the reason.
     Owner(&'static str),
     Merge,
@@ -112,20 +117,26 @@ pub fn step(pr: &PullRequest) -> Step {
         Outcome::Success => {}
         Outcome::Failure | Outcome::Error => return Step::FixChecks,
     }
+    let approved = pr.approved.as_deref() == Some(pr.head.as_str());
+    let accepted = pr.accepted.as_deref() == Some(pr.head.as_str());
     match pr.review {
         Outcome::None | Outcome::Pending if pr.age > STALE => {
             return Step::Owner("the review did not finish");
         }
         Outcome::None | Outcome::Pending => return Step::Wait("review"),
         Outcome::Success => {}
-        Outcome::Failure => return Step::FixReview,
+        Outcome::Failure if !accepted => return Step::FixReview,
+        Outcome::Failure => {}
         Outcome::Error => return Step::RerunReview,
     }
     // Update before the owner approves, so that the owner approves the commit that merges.
     if pr.behind {
         return Step::Update;
     }
-    if pr.level == Level::Protected && pr.approved.as_deref() != Some(pr.head.as_str()) {
+    if pr.review == Outcome::Failure {
+        return Step::Accept;
+    }
+    if pr.level == Level::Protected && !approved {
         return Step::Owner(NEEDS_APPROVAL);
     }
     match pr.mergeable {
@@ -151,6 +162,7 @@ mod tests {
             level: Level::Standard,
             head: "b".to_string(),
             approved: None,
+            accepted: None,
             age: 0,
             review_at: 0,
         }
@@ -251,6 +263,46 @@ mod tests {
         assert_eq!(protected(Some("b")), Step::Merge);
         // An approval of an older commit does not count for the newest commit.
         assert_eq!(protected(Some("a")), owner);
+    }
+
+    #[test]
+    fn the_owner_can_accept_a_change_in_place_of_a_passing_review() {
+        let blocked = |accepted: Option<&str>| {
+            with(|pr| {
+                pr.review = Outcome::Failure;
+                pr.accepted = accepted.map(str::to_string);
+            })
+        };
+        assert_eq!(blocked(Some("b")), Step::Accept);
+        assert_eq!(blocked(None), Step::FixReview);
+        // An acceptance counts only for the commit that it names.
+        assert_eq!(blocked(Some("a")), Step::FixReview);
+        assert_eq!(
+            with(|pr| {
+                pr.review = Outcome::Failure;
+                pr.approved = Some("b".to_string());
+            }),
+            Step::FixReview,
+            "an approval from before the findings does not accept them"
+        );
+        assert_eq!(
+            with(|pr| {
+                pr.review = Outcome::Failure;
+                pr.accepted = Some("b".to_string());
+                pr.checks = Outcome::Failure;
+            }),
+            Step::FixChecks,
+            "an acceptance does not replace the checks"
+        );
+        assert_eq!(
+            with(|pr| {
+                pr.review = Outcome::Failure;
+                pr.accepted = Some("b".to_string());
+                pr.behind = true;
+            }),
+            Step::Update,
+            "the owner accepts the commit that merges"
+        );
     }
 
     #[test]

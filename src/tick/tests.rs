@@ -33,6 +33,8 @@ struct FakeForge {
     refuse_reviews: std::cell::Cell<bool>,
     /// The answer of each update that the forge refuses without an error.
     refuse_updates: std::cell::Cell<Option<Update>>,
+    /// The pull requests and heads that the owner accepted.
+    accepted: RefCell<Vec<(i64, String)>>,
     /// The heads whose review ran again.
     reruns: RefCell<Vec<String>>,
     /// The number of blocking findings of the review of each head.
@@ -103,6 +105,16 @@ impl Forge for FakeForge {
     }
     fn fetch(&self) -> Result<()> {
         *self.mirror.borrow_mut() = self.merged.borrow().clone();
+        Ok(())
+    }
+    fn accept(&self, number: i64, head: &str) -> Result<()> {
+        self.accepted.borrow_mut().push((number, head.into()));
+        // As on GitHub, the status of the review of the head is now a success.
+        if let Some(pr) = self.prs.borrow_mut().get_mut(&number)
+            && pr.head == head
+        {
+            pr.review = Outcome::Success;
+        }
         Ok(())
     }
 }
@@ -342,6 +354,7 @@ fn clean(head: &str) -> gate::PullRequest {
         level: Level::Standard,
         head: head.into(),
         approved: None,
+        accepted: None,
         age: 0,
         review_at: 0,
     }
@@ -1735,6 +1748,33 @@ fn a_lost_assessment_resumes_with_a_prompt_that_asks_for_no_commits() {
     let prompt = fab.last_prompt();
     assert!(prompt.contains("lost"));
     assert!(prompt.contains("Commit nothing"));
+}
+
+#[test]
+fn the_owner_accepts_a_change_whose_review_has_blocking_findings() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| {
+        pr.review = Outcome::Failure;
+        pr.accepted = Some("h1".into());
+    });
+    fab.tick();
+    assert_eq!(*fab.forge.accepted.borrow(), vec![(101, "h1".to_string())]);
+    assert_eq!(fab.starts(), 1, "an acceptance does not resume the builder");
+    let accepted = crate::event::list(
+        &fab.store,
+        &crate::event::Filter {
+            subject: Some(task::subject(task)),
+            kind: Some("pr.accepted".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].data["head"], "h1");
+    // The status of the review is now a success, so the next tick merges.
+    fab.tick();
+    assert_eq!(*fab.forge.merged.borrow(), vec![(101, "h1".to_string())]);
+    assert_eq!(fab.forge.accepted.borrow().len(), 1);
 }
 
 impl Fab {
