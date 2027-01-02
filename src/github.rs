@@ -113,15 +113,11 @@ impl Repositories {
     /// The forge of the fab, and a new forge for each other project. An error of one other
     /// project stops only the tasks of that project.
     pub fn new(fab: GitHub, projects: &[Project], owner: &str, layout: &Layout) -> Repositories {
-        let others = projects
-            .iter()
-            .map(|p| {
-                let forge = GitHub::new(p, owner, layout).map_err(|e| format!("{e:#}"));
-                (p.repository.clone(), forge)
-            })
-            .collect::<Vec<_>>();
         let mut forges = vec![(fab.repo.clone(), Ok(fab))];
-        forges.extend(others);
+        forges.extend(projects.iter().map(|p| {
+            let forge = GitHub::new(p, owner, layout).map_err(|e| format!("{e:#}"));
+            (p.repository.clone(), forge)
+        }));
         Repositories { forges }
     }
 }
