@@ -145,6 +145,14 @@ CREATE TABLE projects (
 INSERT INTO projects (name, repository) VALUES ('fab', 'hamishmorgan/fab');
 ALTER TABLE tasks ADD COLUMN project TEXT NOT NULL DEFAULT 'fab' REFERENCES projects (name);
 "#,
+    r#"
+-- The role of the agent that runs on the task.
+ALTER TABLE tasks ADD COLUMN role TEXT NOT NULL DEFAULT 'builder'
+  CHECK (role IN ('builder', 'assessor', 'auditor'));
+-- A task from a routine of an objective assesses the objective.
+UPDATE tasks SET role = 'assessor'
+  WHERE routine IN (SELECT id FROM routines WHERE objective IS NOT NULL);
+"#,
 ];
 
 /// An open store.
@@ -485,6 +493,39 @@ mod tests {
         let conn = store.conn();
         assert!(
             conn.execute("UPDATE tasks SET project = 'nothing' WHERE id = 1", [])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_store_at_version_7_gives_the_tasks_of_the_routines_of_objectives_the_role_assessor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let conn = Connection::open(&path).unwrap();
+        for step in &MIGRATIONS[..7] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 7;
+             INSERT INTO objectives (title, statement) VALUES ('Tested', 'A state.');
+             INSERT INTO routines (title, every, objective) VALUES ('Assess', 60, 1);
+             INSERT INTO routines (title, every) VALUES ('Look', 60);
+             INSERT INTO tasks (title, routine) VALUES ('One', 1);
+             INSERT INTO tasks (title, routine) VALUES ('Two', 2);
+             INSERT INTO tasks (title) VALUES ('Three');",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path).unwrap();
+        let tasks = crate::task::list(&store, crate::task::States::All).unwrap();
+        let roles: Vec<_> = tasks.iter().map(|t| t.role).collect();
+        use crate::task::Role;
+        assert_eq!(roles, vec![Role::Assessor, Role::Builder, Role::Builder]);
+        // The check of the role holds.
+        assert!(
+            store
+                .conn()
+                .execute("UPDATE tasks SET role = 'boss' WHERE id = 1", [])
                 .is_err()
         );
     }

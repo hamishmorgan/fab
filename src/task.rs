@@ -26,6 +26,55 @@ pub struct Task {
     pub after: Vec<i64>,
     /// The task is open, and waits for a task that is open. The tick takes no step for it.
     pub waiting: bool,
+    /// The role of the agent that runs on the task.
+    pub role: Role,
+    /// Who added the task, from its `task.added` event.
+    pub actor: Option<String>,
+}
+
+/// The role of the agent that runs on a task. The role picks the prompt of the agent, and whether
+/// it commits. It does not let the agent record an assessment: only the task of a routine of an
+/// objective does that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Makes the change of the task, which merges as one pull request.
+    Builder,
+    /// Assesses an objective, and commits nothing.
+    Assessor,
+    /// Reviews the history of the fab, and commits nothing.
+    Auditor,
+}
+
+impl Role {
+    const ALL: [Role; 3] = [Role::Builder, Role::Assessor, Role::Auditor];
+
+    /// The name of the role in the store.
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Builder => "builder",
+            Role::Assessor => "assessor",
+            Role::Auditor => "auditor",
+        }
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl rusqlite::types::FromSql for Role {
+    fn column_result(value: rusqlite::types::ValueRef) -> rusqlite::types::FromSqlResult<Self> {
+        let name = value.as_str()?;
+        Role::ALL
+            .into_iter()
+            .find(|r| r.name() == name)
+            .ok_or_else(|| {
+                rusqlite::types::FromSqlError::Other(format!("{name} is not a role").into())
+            })
+    }
 }
 
 /// A task, and the decisions that it asked for.
@@ -49,7 +98,10 @@ const COLUMNS: &str = "id, parent, title, body, state, created_at, routine, proj
      (SELECT json_group_array(after) FROM
        (SELECT after FROM waits WHERE waits.task = tasks.id ORDER BY after)),
      state = 'open' AND EXISTS (SELECT 1 FROM waits JOIN tasks AS t ON t.id = waits.after
-       WHERE waits.task = tasks.id AND t.state = 'open')";
+       WHERE waits.task = tasks.id AND t.state = 'open'),
+     role,
+     (SELECT actor FROM events WHERE subject = 'task/' || tasks.id AND kind = 'task.added'
+       ORDER BY id LIMIT 1)";
 
 /// Adds an open task that waits for the tasks in `after`, in the project of its parent, or in the
 /// fab: see [`add_to`].
@@ -87,7 +139,8 @@ pub fn add_to(
 }
 
 /// Adds an open task that waits for the tasks in `after`, in a transaction. A task from a routine
-/// gives the routine. The project is as in [`add_to`].
+/// gives the routine. The project is as in [`add_to`]. A task from a routine of an
+/// objective is an assessor, and each other task is a builder.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert(
     tx: &Transaction,
@@ -105,22 +158,23 @@ pub(crate) fn insert(
         (None, None) => crate::project::FAB.to_string(),
     };
     tx.execute(
-        "INSERT INTO tasks (parent, title, body, routine, project) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO tasks (parent, title, body, routine, project, role) VALUES (?1, ?2, ?3, ?4, ?5,
+           CASE WHEN EXISTS (SELECT 1 FROM routines WHERE id = ?4 AND objective IS NOT NULL)
+             THEN 'assessor' ELSE 'builder' END)",
         params![parent, title, body, routine, project],
     )?;
     let id = tx.last_insert_rowid();
     for &a in after {
         wait::insert_in(tx, id, a)?;
     }
-    let task = get_in(tx, id)?;
     let mut data = json!({
         "title": title, "body": body, "parent": parent, "after": after, "project": project,
     });
     if let Some(routine) = routine {
         data["routine"] = json!(routine);
     }
-    event::record(tx, actor, "task.added", &subject(task.id), &data)?;
-    Ok(task)
+    event::record(tx, actor, "task.added", &subject(id), &data)?;
+    get_in(tx, id)
 }
 
 /// Marks an open task as done: its work happened.
@@ -303,5 +357,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Task> {
         project: row.get(7)?,
         after: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
         waiting: row.get(9)?,
+        role: row.get(10)?,
+        actor: row.get(11)?,
     })
 }

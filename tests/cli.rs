@@ -723,3 +723,17 @@ fn resume_records_who_ended_the_pause_at_the_usage_limit() {
     assert_eq!(events[0]["actor"], "tester");
     assert_eq!(fab.ok(&["events"]).as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn show_and_list_give_the_role_of_a_task_and_the_actor_who_added_it() {
+    let fab = Fab::new();
+    let added = fab.ok(&["task", "add", "--title", "One"]);
+    assert_eq!(added["role"], "builder");
+    assert_eq!(added["actor"], "tester");
+    let shown = fab.ok(&["task", "show", "1"]);
+    assert_eq!(shown["task"]["role"], "builder");
+    assert_eq!(shown["task"]["actor"], "tester");
+    let listed = fab.ok(&["task", "list"]);
+    assert_eq!(listed[0]["role"], "builder");
+    assert_eq!(listed[0]["actor"], "tester");
+}
