@@ -1,8 +1,10 @@
 //! Parts that several pages show.
 
 use super::html::Html;
+use crate::Store;
 use crate::decision::Decision;
 use crate::event::Event;
+use anyhow::Result;
 
 /// A link to the page of a task.
 pub fn task_link(html: &mut Html, id: i64, title: &str) {
@@ -107,10 +109,12 @@ fn subject(html: &mut Html, subject: &str) {
     };
 }
 
-/// A link to pull request `pr` of the repository `repo` on GitHub.
-pub fn pr_link(html: &mut Html, repo: &str, pr: i64) {
+/// A link to pull request `pr` of the repository of `project` on GitHub.
+pub fn pr_link(html: &mut Html, store: &Store, project: &str, pr: i64) -> Result<()> {
+    let repo = crate::project::show(store, project)?.repository;
     html.link(
         &format!("https://github.com/{repo}/pull/{pr}"),
         &format!("#{pr}"),
     );
+    Ok(())
 }

@@ -22,7 +22,6 @@ fn fixture() -> Fixture {
             home: home.path().to_path_buf(),
         },
         token: TOKEN.into(),
-        repo: "an-owner/a-repo".into(),
     };
     Fixture {
         _home: home,
@@ -115,6 +114,37 @@ fn the_overview_has_only_the_newest_events() {
 }
 
 #[test]
+fn a_pull_request_links_to_the_repository_of_the_project_of_its_task() {
+    let mut f = fixture();
+    let fab = f.task("Fab work", "", None);
+    crate::project::add(&mut f.store, "tester", "site", "owner/site").unwrap();
+    let site = task::add_to(
+        &mut f.store,
+        "tester",
+        Some("site"),
+        "Site work",
+        "",
+        None,
+        &[],
+    )
+    .unwrap()
+    .id;
+    for (task, pr) in [(fab, "12"), (site, "34")] {
+        session::create(&mut f.store, "fab", task, "a-session").unwrap();
+        session::set(&mut f.store, "fab", task, session::Field::Pr, pr).unwrap();
+    }
+    let site_link = "href=\"https://github.com/owner/site/pull/34\"";
+    let fab_link = "href=\"https://github.com/hamishmorgan/fab/pull/12\"";
+    at(&f.page(&format!("/tasks/{site}")), site_link);
+    at(&f.page(&format!("/tasks/{fab}")), fab_link);
+    let list = f.page("/tasks");
+    at(&list, site_link);
+    at(&list, fab_link);
+    f.pr_event(site, "pr.merged", 34);
+    at(&f.page("/merged"), site_link);
+}
+
+#[test]
 fn the_page_of_a_task_has_its_body_family_decisions_session_pull_request_and_runs() {
     let mut f = fixture();
     let parent = f.task("Parent task", "", None);
@@ -132,7 +162,10 @@ fn the_page_of_a_task_has_its_body_family_decisions_session_pull_request_and_run
     at(&page, "A question?");
     at(&page, "The answer.");
     at(&page, "a-session");
-    at(&page, "href=\"https://github.com/an-owner/a-repo/pull/12\"");
+    at(
+        &page,
+        "href=\"https://github.com/hamishmorgan/fab/pull/12\"",
+    );
     at(&page, &format!("href=\"/runs/{}\"", run.id));
     at(&page, "fix-checks");
     at(&page, &format!("href=\"/events?subject=task/{id}\""));

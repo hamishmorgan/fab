@@ -32,7 +32,7 @@ fn the_tasks_page_lists_a_done_task_with_its_times_parent_and_pull_request() {
     at(row, "done");
     at(row, &format!("href=\"/tasks/{parent}\""));
     at(row, &done.created_at);
-    at(row, "href=\"https://github.com/an-owner/a-repo/pull/12\"");
+    at(row, "href=\"https://github.com/hamishmorgan/fab/pull/12\"");
     at(row, "merged");
     // The time of the done event, after the time of the add.
     let done_at = &event::list(

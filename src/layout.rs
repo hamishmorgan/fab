@@ -9,10 +9,21 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// A bare clone of the repository that only code reads and writes. Builders clone from it,
-    /// and the tick pushes from it.
-    pub fn mirror(&self) -> PathBuf {
-        self.home.join("mirror.git")
+    /// A bare clone of the repository of a project, which only code reads and writes. Builders
+    /// clone from it, and the tick pushes from it. The mirror of the fab is `mirror.git`, and the
+    /// mirror of each other project is `mirrors/<name>.git`. A project name has no `/`.
+    pub fn mirror(&self, project: &str) -> PathBuf {
+        if project == crate::project::FAB {
+            self.home.join("mirror.git")
+        } else {
+            self.home.join("mirrors").join(format!("{project}.git"))
+        }
+    }
+
+    /// The charter of the fab, which the runner copies from the mirror of the fab for the builder
+    /// of a task of another project.
+    pub fn charter(&self, task: i64) -> PathBuf {
+        self.task(task).join("fab")
     }
 
     fn task(&self, task: i64) -> PathBuf {
@@ -63,5 +74,20 @@ pub fn default_home() -> Option<PathBuf> {
     match std::env::var_os("FAB_HOME") {
         Some(home) => Some(PathBuf::from(home)),
         None => std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share/fab")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_project_has_its_own_mirror_and_the_fab_keeps_its_mirror() {
+        let layout = Layout {
+            home: PathBuf::from("/fab"),
+        };
+        assert_eq!(layout.mirror("fab"), Path::new("/fab/mirror.git"));
+        assert_eq!(layout.mirror("site"), Path::new("/fab/mirrors/site.git"));
+        assert_eq!(layout.mirror(".."), Path::new("/fab/mirrors/...git"));
     }
 }

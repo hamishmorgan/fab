@@ -4,8 +4,10 @@
 //! The sandbox makes the host read-only. `/tmp`, `/home`, `/root`, `/run/user`, and the home of the
 //! user of the tick, where keys, tokens, and agent sockets are, are empty and private. Of the host,
 //! only the clone of the task, the home of the agent, and the output directory of the run are
-//! writable. The mirror is read-only, so that the run can fetch the branch of the task and the newest
-//! default branch. The builder gets no GitHub credentials. The network is open.
+//! writable. The clone is of the mirror of the repository of the project of the task. The mirror is
+//! read-only, so that the run can fetch the branch of the task and the newest default branch. The
+//! builder of a task of another project also reads a copy of the charter of the fab, read-only, at
+//! `$FAB_CHARTER`. The builder gets no GitHub credentials. The network is open.
 //!
 //! The sandbox has its own process ids. Its first process ends when the script in the sandbox ends,
 //! and when the script outside the sandbox ends, with `--die-with-parent`. The kernel then ends each
@@ -25,6 +27,7 @@
 //! on a host with no user manager.
 
 use crate::layout::Layout;
+use crate::project::{self, Project};
 use crate::session::Run;
 use crate::tick::{Output, RunState, Runner};
 use anyhow::{Context, Result, bail};
@@ -110,7 +113,15 @@ impl Runner for Sandbox {
             .any(|project| project.path().join(&name).is_file())
     }
 
-    fn start(&self, run: &Run, agent_session: &str, resume: bool, prompt: &str) -> Result<()> {
+    fn start(
+        &self,
+        run: &Run,
+        project: &Project,
+        agent_session: &str,
+        resume: bool,
+        prompt: &str,
+    ) -> Result<()> {
+        let mirror = self.layout.mirror(&project.name);
         let clone = self.layout.checkout(run.task);
         let home = self.layout.agent_home(run.task);
         let dir = self.layout.run(run.task, run.id);
@@ -119,7 +130,7 @@ impl Runner for Sandbox {
             // The clone is new, so git can run in it.
             let status = Command::new("git")
                 .args(["clone", "-q", "--no-tags"])
-                .arg(self.layout.mirror())
+                .arg(&mirror)
                 .arg(&clone)
                 .status()?;
             if !status.success() {
@@ -147,6 +158,13 @@ impl Runner for Sandbox {
         std::fs::write(&prompt_file, prompt)?;
         let view = self.layout.view(run.task);
         crate::view::make(&self.layout, &self.store, &self.token, &view)?;
+        // The builder of another project reads the charter of the fab, which its checkout does not
+        // have.
+        let charter = if project.name == project::FAB {
+            None
+        } else {
+            Some(copy_charter(&self.layout, run.task)?)
+        };
 
         let agent = &self.agent;
         let package = agent
@@ -184,6 +202,7 @@ impl Runner for Sandbox {
             .env("FAB_HOME", &view)
             .env("FAB_STORE", view.join("store.db"))
             .env("FAB_READ_ONLY", "1")
+            .envs(charter.iter().map(|c| ("FAB_CHARTER", c.join("charter"))))
             .env("FAB_VIEW", &view)
             .args(["bash", "-c", OUTER, "run"])
             .args([
@@ -234,7 +253,8 @@ impl Runner for Sandbox {
             .args(bind("--ro-bind", &package))
             .args(bind("--ro-bind", &self.fab))
             .args(bind("--ro-bind", &view))
-            .args(bind("--ro-bind", &self.layout.mirror()))
+            .args(bind("--ro-bind", &mirror))
+            .args(charter.iter().flat_map(|c| bind("--ro-bind", c)))
             .args(bind("--bind", &clone))
             .args(bind("--bind", &home))
             .args(bind("--bind", &out))
@@ -396,6 +416,34 @@ fn exposed(home: &Path) -> Option<PathBuf> {
     let home = home.canonicalize().ok()?;
     let hidden = ["/home", "/root", "/run/user", "/tmp"];
     (!hidden.iter().any(|dir| home.starts_with(dir))).then_some(home)
+}
+
+/// Copies the charter of the fab from the default branch of its mirror to a new directory of a task,
+/// which the builder of the task reads. Gives the directory, which has the directory `charter`.
+fn copy_charter(layout: &Layout, task: i64) -> Result<PathBuf> {
+    let dir = layout.charter(task);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    let mut archive = Command::new("git")
+        .arg("--git-dir")
+        .arg(layout.mirror(project::FAB))
+        .args(["archive", "main", "charter"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .context("cannot run git archive")?;
+    let stdout = archive.stdout.take().expect("stdout is piped");
+    let tar = Command::new("tar")
+        .arg("-x")
+        .arg("-C")
+        .arg(&dir)
+        .stdin(stdout)
+        .status()?;
+    if !archive.wait()?.success() || !tar.success() {
+        bail!("cannot copy the charter of the fab for task {task}");
+    }
+    Ok(dir)
 }
 
 fn bind(flag: &str, path: &Path) -> [String; 3] {
@@ -1006,6 +1054,15 @@ cat > /dev/null
 echo '{"type":"result","result":"Looked."}'
 "#;
 
+    /// The project of the fab.
+    fn the_fab() -> Project {
+        Project {
+            name: project::FAB.into(),
+            repository: "hamishmorgan/fab".into(),
+            created_at: String::new(),
+        }
+    }
+
     /// The command `fab` of this build, which `cargo test` builds next to the tests.
     fn fab() -> PathBuf {
         let exe = std::env::current_exe().unwrap();
@@ -1028,7 +1085,7 @@ echo '{"type":"result","result":"Looked."}'
         let status = Command::new("git")
             .args(["clone", "-q", "--bare"])
             .arg(&seed)
-            .arg(layout.mirror())
+            .arg(layout.mirror("fab"))
             .status()
             .unwrap();
         assert!(status.success());
@@ -1078,7 +1135,9 @@ echo '{"type":"result","result":"Looked."}'
     fn a_run_in_the_sandbox_gives_a_bundle_and_a_report() {
         let (_root, sandbox, _seed) = setup(AGENT);
         let run = run(1);
-        sandbox.start(&run, "an-id", false, "Do it.").unwrap();
+        sandbox
+            .start(&run, &the_fab(), "an-id", false, "Do it.")
+            .unwrap();
         let (exit, output) = wait(&sandbox, &run);
         assert_eq!(
             output.report,
@@ -1110,7 +1169,9 @@ echo '{"type":"result","result":"Looked."}'
                     echo '{\"type\":\"result\",\"result\":\"Left.\"}'\n";
         let (_root, sandbox, _seed) = setup(late);
         let run = run(1);
-        sandbox.start(&run, "an-id", false, "Leave.").unwrap();
+        sandbox
+            .start(&run, &the_fab(), "an-id", false, "Leave.")
+            .unwrap();
         let (exit, output) = wait(&sandbox, &run);
         assert_eq!((exit, output.report.as_str()), (Some(0), "Left."));
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1128,7 +1189,9 @@ echo '{"type":"result","result":"Looked."}'
             "the host has no systemd user manager"
         );
         let run = run(1);
-        sandbox.start(&run, "an-id", false, "Wait.").unwrap();
+        sandbox
+            .start(&run, &the_fab(), "an-id", false, "Wait.")
+            .unwrap();
         let pid = sandbox.layout.run(7, run.id).join("pid");
         while std::fs::read_to_string(&pid).map_or(true, |pid| !pid.ends_with('\n')) {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1153,7 +1216,9 @@ echo '{"type":"result","result":"Looked."}'
             "#!/usr/bin/env bash\necho \"cannot start: $CLAUDE_CODE_OAUTH_TOKEN\" >&2\nexit 3\n";
         let (_root, sandbox, _seed) = setup(fail);
         let run = run(1);
-        sandbox.start(&run, "an-id", false, "Do it.").unwrap();
+        sandbox
+            .start(&run, &the_fab(), "an-id", false, "Do it.")
+            .unwrap();
         let (exit, output) = wait(&sandbox, &run);
         assert_eq!(exit, Some(3));
         assert_eq!(
@@ -1163,12 +1228,63 @@ echo '{"type":"result","result":"Looked."}'
         );
     }
 
+    /// A fake agent that reports the files of the checkout, the charter of the fab, and whether
+    /// it can change the charter.
+    const CHARTER: &str = r#"#!/usr/bin/env bash
+cat > /dev/null
+write=$(touch "$FAB_CHARTER/new.md" 2>/dev/null && echo writable || echo read-only)
+echo "{\"type\":\"result\",\"result\":\"$(ls | tr '\n' ' ')| $(cat "$FAB_CHARTER/README.md") | $write\"}"
+"#;
+
+    #[test]
+    #[ignore]
+    fn a_run_of_another_project_clones_its_repository_and_reads_the_charter_of_the_fab() {
+        let (root, sandbox, seed) = setup(CHARTER);
+        std::fs::create_dir_all(seed.join("charter")).unwrap();
+        std::fs::write(seed.join("charter/README.md"), "The charter.").unwrap();
+        git(&seed, &["add", "."]);
+        git(&seed, &["commit", "-q", "-m", "charter"]);
+        let fab_mirror = sandbox.layout.mirror(project::FAB);
+        git(
+            &seed,
+            &["push", "-q", &fab_mirror.to_string_lossy(), "main"],
+        );
+        let site = root.path().join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        git(&site, &["init", "-q", "-b", "main"]);
+        std::fs::write(site.join("site.md"), "site\n").unwrap();
+        git(&site, &["add", "."]);
+        git(&site, &["commit", "-q", "-m", "site"]);
+        let mirror = sandbox.layout.mirror("site");
+        std::fs::create_dir_all(mirror.parent().unwrap()).unwrap();
+        let status = Command::new("git")
+            .args(["clone", "-q", "--bare"])
+            .arg(&site)
+            .arg(&mirror)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let project = Project {
+            name: "site".into(),
+            repository: "owner/site".into(),
+            created_at: String::new(),
+        };
+        let run = run(1);
+        sandbox
+            .start(&run, &project, "an-id", false, "Look.")
+            .unwrap();
+        let (_, output) = wait(&sandbox, &run);
+        assert_eq!(output.report, "site.md | The charter. | read-only");
+    }
+
     #[test]
     #[ignore]
     fn a_run_starts_with_the_commits_that_code_added_to_the_branch() {
         let (_root, sandbox, seed) = setup(LOOK);
         let first = run(1);
-        sandbox.start(&first, "an-id", false, "First.").unwrap();
+        sandbox
+            .start(&first, &the_fab(), "an-id", false, "First.")
+            .unwrap();
         wait(&sandbox, &first);
         // Code adds a commit to the branch of the task on the forge, and the mirror gets it.
         git(&seed, &["checkout", "-q", "-b", "task/7"]);
@@ -1176,11 +1292,13 @@ echo '{"type":"result","result":"Looked."}'
         git(&seed, &["add", "."]);
         git(&seed, &["commit", "-q", "-m", "update"]);
         git(
-            &sandbox.layout.mirror(),
+            &sandbox.layout.mirror("fab"),
             &["fetch", "-q", seed.to_str().unwrap(), "task/7:task/7"],
         );
         let second = run(2);
-        sandbox.start(&second, "an-id", true, "Second.").unwrap();
+        sandbox
+            .start(&second, &the_fab(), "an-id", true, "Second.")
+            .unwrap();
         let (_, output) = wait(&sandbox, &second);
         assert_eq!(output.report, "README.md update.txt | Second.");
     }
@@ -1190,7 +1308,9 @@ echo '{"type":"result","result":"Looked."}'
     fn a_merge_that_fails_goes_into_the_prompt() {
         let (_root, sandbox, seed) = setup(LOOK);
         let first = run(1);
-        sandbox.start(&first, "an-id", false, "First.").unwrap();
+        sandbox
+            .start(&first, &the_fab(), "an-id", false, "First.")
+            .unwrap();
         wait(&sandbox, &first);
         // The clone and the branch on the forge change the same file in different ways.
         let clone = sandbox.layout.checkout(7);
@@ -1200,11 +1320,13 @@ echo '{"type":"result","result":"Looked."}'
         std::fs::write(seed.join("README.md"), "forge\n").unwrap();
         git(&seed, &["commit", "-q", "-am", "forge"]);
         git(
-            &sandbox.layout.mirror(),
+            &sandbox.layout.mirror("fab"),
             &["fetch", "-q", seed.to_str().unwrap(), "task/7:task/7"],
         );
         let second = run(2);
-        sandbox.start(&second, "an-id", true, "Second.").unwrap();
+        sandbox
+            .start(&second, &the_fab(), "an-id", true, "Second.")
+            .unwrap();
         let (_, output) = wait(&sandbox, &second);
         assert!(
             output
@@ -1235,7 +1357,9 @@ echo '{"type":"result","result":"Looked."}'
         crate::task::add(&mut store, "tester", "Two", "not a token", None, &[]).unwrap();
         drop(store);
         let run = run(1);
-        sandbox.start(&run, "an-id", false, "Look.").unwrap();
+        sandbox
+            .start(&run, &the_fab(), "an-id", false, "Look.")
+            .unwrap();
         let (exit, output) = wait(&sandbox, &run);
         assert_eq!((exit, output.report.as_str()), (Some(0), "Looked."));
         let look = std::fs::read_to_string(sandbox.layout.out(7, 1).join("look.txt")).unwrap();

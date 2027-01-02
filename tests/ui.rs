@@ -19,7 +19,6 @@ fn fab_at(exe: &Path, home: &Path) -> Command {
         .env("FAB_HOME", home)
         .env("FAB_ACTOR", "tester")
         .env("FAB_OAUTH_TOKEN", "TOKEN-VALUE")
-        .env("FAB_REPO", "an-owner/a-repo")
         .env_remove("FAB_STORE")
         .env_remove("FAB_READ_ONLY")
         .env_remove("FAB_UI_ADDR");

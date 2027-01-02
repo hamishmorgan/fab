@@ -28,6 +28,10 @@ The loop builds the command `fab` at `~/.local/share/fab/repo/target/release/fab
 
 A stop or a restart of `fab.service` does not end the runs of builders: each run has its own scope, `fab-run-<task>-<run>-<random>.scope`, outside the cgroup of the service, and the next tick finds the runs again. To end all runs, run `systemctl --user stop 'fab-run-*.scope'`. The tick resumes each run that this ends, as the paragraph above says, so to keep the runs ended, drop their tasks first. On a host with no systemd user manager, the tick starts each run with no scope.
 
+## Add a project
+
+The tick works on the repository of the project of each task, as [`README.md`](../README.md#projects) says. To add a project, first prepare its repository on GitHub: invite the account of the fab as a collaborator with the role Write, and give the repository what README.md says that it needs, with a ruleset on `main` that requires the checks. Then add the project with `fab project add --name <name> --repository <owner>/<name>`, and its tasks with `fab task add --project <name>`. The next tick with an open task of the project makes its mirror in `~/.local/share/fab/mirrors/`.
+
 ## Run the UI
 
 `fab ui` serves web pages about the fab. Run it as a second user service, next to the loop, from the binary that the loop builds:

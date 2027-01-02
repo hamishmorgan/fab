@@ -55,7 +55,7 @@ pub fn page(ui: &Ui, store: &Store, state: Option<String>, before: Option<i64>) 
             .text(s.done_at.as_deref().unwrap_or_default())
             .raw("</td><td>");
         if let Some(pr) = s.pr {
-            parts::pr_link(&mut html, &ui.repo, pr);
+            parts::pr_link(&mut html, store, &t.project, pr)?;
             if let Some(state) = s.pr_state {
                 html.text(&format!(" ({state})"));
             }
