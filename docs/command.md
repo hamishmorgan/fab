@@ -13,6 +13,7 @@ Only a review on GitHub by the account of the owner (`FAB_OWNER`, by default the
 GitHub does not let an account review its own pull request, so the fab needs a GitHub account of its own: while it uses the account of the owner, a protected change waits.
 `fab tick` records its own changes as the actor `fab`, the tasks, decisions, and assessments that a builder writes as the actor `builder/task-<id>`, and the tasks of a routine as the actor `routine/<id>`.
 `fab tick` does not run the checks or the review, which CI runs, and does not repeat: the loop runs it again.
+`fab status` shows whether the loop runs, as [the status of the fab](status.md) says.
 
 The command `fab` reads each record that the UI shows.
 These commands only read, so they work in a read-only fab too:
