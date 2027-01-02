@@ -19,7 +19,7 @@ The tasks wait for other tasks with `"after"` and `"after_entries"`, as the entr
 An assessment that is unmet and gives no tasks goes to the owner as a decision.
 The tick pushes no commits of an assessment, and opens no pull request for it.
 A run of an assessment that made commits is refused: the tick pushes nothing, records nothing of the run, and resumes the builder with the reason.
-The tick asks the owner when the resume gives the same refusal again.
+The tick asks the owner when the next run is refused too, or makes no change, as [how it works](how-it-works.md) says.
 The builder writes a decision for the work that it cannot do in the sandbox.
 
 The tick records an assessment only from the task of a routine of the objective, which the store gives.

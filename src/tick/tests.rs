@@ -40,6 +40,8 @@ struct FakeForge {
     reviews: RefCell<HashMap<i64, String>>,
     /// The pull requests whose review comment the tick read.
     review_reads: RefCell<Vec<i64>>,
+    /// Each push refuses the commits of the run, as the secret check does for a secret.
+    refuse_push: std::cell::Cell<bool>,
 }
 
 impl Forge for FakeForge {
@@ -55,6 +57,9 @@ impl Forge for FakeForge {
         }))
     }
     fn push(&self, run: &Run, _branch: &str) -> Result<Option<String>> {
+        if self.refuse_push.get() {
+            return Err(refuse("the secret check found a secret"));
+        }
         self.pushed.borrow_mut().push(run.task);
         Ok(self.pushes.borrow().get(&run.task).cloned())
     }

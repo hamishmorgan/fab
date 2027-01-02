@@ -305,8 +305,8 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
 }
 
 /// Ends a run whose output a check of the tick refused, with the exit status, the usage, and the
-/// usage limits of the run, so that its cost counts. Resumes the builder with the reason, once for
-/// the same reason.
+/// usage limits of the run, so that its cost counts. Resumes the builder with the reason, unless
+/// [`resumed_without_progress`] says that the owner decides.
 fn refused(
     store: &mut Store,
     run: &Run,
@@ -318,8 +318,7 @@ fn refused(
     let task = run.task;
     let report = format!("The tick refused the output of the run: {reason}");
     session::end_run(store, ACTOR, run, exit, usage, limits, &report)?;
-    let before = resumed(store, run)?;
-    if before.is_some_and(|e| e.kind == REFUSED && e.data["error"] == reason) {
+    if resumed_without_progress(store, task)? {
         decision::ask_with(store, ACTOR, task, |d| {
             questions::refused(d, task, run.id, reason)
         })?;
@@ -327,6 +326,36 @@ fn refused(
     }
     let data = json!({"run": run.id, "reason": run.reason, "error": reason});
     record(store, task, REFUSED, data)
+}
+
+/// The tick already resumed the builder of a task after a refused run or an empty run, whatever
+/// the cause, since the last commit that it pushed for the task or the last answer that it gave
+/// the builder. Then the next refused or empty run goes to the owner, so that causes that take
+/// turns do not loop.
+fn resumed_without_progress(store: &Store, task: i64) -> Result<bool> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        ..Default::default()
+    };
+    let events = event::list(store, &filter)?;
+    let pushed = events
+        .iter()
+        .filter(|e| e.kind == "pr.opened" || e.kind == "pr.pushed")
+        .map(|e| e.id)
+        .max();
+    let mut answered = None;
+    for d in decision::for_task(store, task)? {
+        let delivered = event::Filter {
+            subject: Some(decision::subject(d.id)),
+            kind: Some("decision.delivered".to_string()),
+            ..Default::default()
+        };
+        answered = answered.max(event::list(store, &delivered)?.iter().map(|e| e.id).max());
+    }
+    let since = pushed.max(answered).unwrap_or(0);
+    Ok(events
+        .iter()
+        .any(|e| e.id > since && (e.kind == REFUSED || e.kind == EMPTY)))
 }
 
 /// Takes the next step for one open task that has no run.
@@ -1081,14 +1110,17 @@ fn finish(
         (_, pr) => pr.is_some(),
     };
     if let Some(wait) = &output.wait {
-        // A retry after a failure of the forge makes the same waits again. The checks above
-        // leave only a cycle for the store to refuse, which is an error of the tick.
-        let new: Vec<i64> = wait
+        // A retry after a failure of the forge makes the same waits again, and an id can appear
+        // twice, so each wait is added once. The checks above leave only a cycle for the store to
+        // refuse, which is an error of the tick.
+        let mut new: Vec<i64> = wait
             .after
             .iter()
             .copied()
             .filter(|a| !task.after.contains(a))
             .collect();
+        new.sort_unstable();
+        new.dedup();
         wait::add(store, &format!("builder/task-{id}"), id, &new)?;
     }
     session::end_run(
@@ -1165,8 +1197,10 @@ fn finish(
             questions::no_change(d, id, pr, &no_change.reason, &output.report)
         })?;
     } else if !has_pr && added.is_empty() {
-        if resumes(store, run, EMPTY)? {
-            let before = resumed(store, run)?.and_then(|e| e.data["run"].as_i64());
+        if resumed_without_progress(store, id)? {
+            let before = resumed(store, run)?
+                .filter(|e| e.kind == EMPTY)
+                .and_then(|e| e.data["run"].as_i64());
             decision::ask_with(store, ACTOR, id, |d| {
                 questions::no_commits(d, id, before, run.id, exit, &output.report)
             })?;

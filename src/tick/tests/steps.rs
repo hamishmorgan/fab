@@ -59,7 +59,11 @@ fn a_refused_output_resumes_the_builder_with_the_reason_and_a_second_refusal_ask
         "{}",
         d.question
     );
-    assert!(d.question.contains("twice"), "{}", d.question);
+    assert!(
+        d.question.contains("already resumed the builder once"),
+        "{}",
+        d.question
+    );
     assert!(answers(&d));
     assert!(session::open_runs(&fab.store).unwrap().is_empty());
 }
@@ -231,4 +235,126 @@ fn a_report_of_no_change_on_a_task_with_a_pull_request_asks_to_drop_it() {
     );
     let drop = drop_task(task, "Commit abc (#46) fixed it.");
     assert_eq!(d.recommendation.as_deref(), Some(drop.as_str()));
+}
+
+/// The output of a run that makes its task wait for `after`.
+fn waits(after: &str) -> Output {
+    serde_json::from_str(&format!(
+        r#"{{"wait": {{"after": {after}, "reason": "Why."}}}}"#
+    ))
+    .unwrap()
+}
+
+fn waited(fab: &Fab, task: i64) -> usize {
+    kinds(fab, task)
+        .iter()
+        .filter(|k| *k == "task.waited")
+        .count()
+}
+
+#[test]
+fn a_wait_of_a_task_for_itself_is_refused() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, None, waits("[1]"));
+    fab.tick();
+    assert!(fab.last_prompt().contains("cannot wait for itself"));
+    assert_eq!(waited(&fab, task), 0);
+}
+
+#[test]
+fn a_run_whose_push_the_tick_refuses_leaves_no_waits() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    let other = fab.add("Other");
+    fab.tick();
+    fab.forge.refuse_push.set(true);
+    fab.end(task, Some("h1"), waits(&format!("[{other}]")));
+    fab.tick();
+    assert!(
+        fab.last_prompt()
+            .contains("the secret check found a secret")
+    );
+    assert_eq!(waited(&fab, task), 0);
+    assert!(task::show(&fab.store, task).unwrap().task.after.is_empty());
+}
+
+#[test]
+fn a_wait_that_makes_a_cycle_is_an_error_of_the_tick() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    let other = task::add(&mut fab.store, "owner", "Other", "", None, &[task])
+        .unwrap()
+        .id;
+    fab.tick();
+    fab.end(task, None, waits(&format!("[{other}]")));
+    fab.tick();
+    assert_eq!(fab.failures(), 1);
+    assert_eq!(waited(&fab, task), 0);
+    assert_eq!(
+        session::open_runs(&fab.store).unwrap().len(),
+        1,
+        "the run stays open"
+    );
+}
+
+#[test]
+fn a_wait_that_names_a_task_twice_waits_for_it_once() {
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    let other = fab.add("Other");
+    fab.tick();
+    fab.end(task, None, waits(&format!("[{other}, {other}]")));
+    fab.tick();
+    assert_eq!(fab.failures(), 0);
+    assert_eq!(
+        task::show(&fab.store, task).unwrap().task.after,
+        vec![other]
+    );
+    assert_eq!(waited(&fab, task), 1);
+}
+
+#[test]
+fn refusals_and_empty_runs_in_a_row_reach_the_owner_whatever_their_causes() {
+    // Two refusals for different reasons.
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, None, waits_for_a_missing_task());
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(task, None, waits("[1]"));
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "no third run");
+    let d = question(&fab);
+    assert!(
+        d.question.contains("cannot wait for itself"),
+        "{}",
+        d.question
+    );
+
+    // An empty run, and then a refused run.
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, None, Fab::report("Nothing."));
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(task, None, waits_for_a_missing_task());
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "no third run");
+    question(&fab);
+
+    // A refused run, and then an empty run.
+    let mut fab = Fab::new();
+    let task = fab.add("One");
+    fab.tick();
+    fab.end(task, None, waits_for_a_missing_task());
+    fab.tick();
+    assert_eq!(fab.starts(), 2);
+    fab.end(task, None, Fab::report("Nothing."));
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "no third run");
+    question(&fab);
 }

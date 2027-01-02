@@ -400,7 +400,7 @@ pub(super) fn no_commits(
     };
     build(
         format!(
-            "{runs} of task {task} ended with no commits, no new tasks, no question, and no report that the task needs no change. The tick resumed the builder once after the first, and asked it to commit, or to say why it makes no change. The last run ended with exit status {exit}, and this report:\n\n{}",
+            "{runs} of task {task} ended with no commits, no new tasks, no question, and no report that the task needs no change. The tick already resumed the builder once since its last pushed commit or your last answer, after a run that it refused or that made no change, and it stops here so that a cause that repeats does not loop. The last run ended with exit status {exit}, and this report:\n\n{}",
             block(report)
         ),
         vec![guide(d), drop_task(task, "Its builder makes no change.")],
@@ -410,11 +410,12 @@ pub(super) fn no_commits(
     )
 }
 
-/// A check of the tick refused the output of two runs in a row for the same reason.
+/// A check of the tick refused the output of a run, after the tick already resumed the builder
+/// once with no progress.
 pub(super) fn refused(d: i64, task: i64, run: i64, reason: &str) -> Question {
     build(
         format!(
-            "The tick refused the output of the builder of task {task} twice in a row, for the same reason:\n\n{}\n\nThe tick resumed the builder once with this reason, and run {run} gave the same output again. The tick pushed none of the commits of the two runs, and took none of their files. {}",
+            "The tick refused the output of run {run} of task {task}, for this reason:\n\n{}\n\nSo it pushed none of the commits of the run, and took none of its files. The tick already resumed the builder once since its last pushed commit or your last answer, after a run that it refused or that made no change, and it stops here so that a cause that repeats does not loop. {}",
             block(reason),
             history(task)
         ),
