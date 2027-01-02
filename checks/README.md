@@ -1,6 +1,7 @@
 # Checks
 
-The checks that each change must pass before its review. [`all.sh`](all.sh) runs them all, and CI runs `all.sh`.
+The checks that each change must pass before its review.
+[`all.sh`](all.sh) runs them all, and CI runs `all.sh`.
 
 | Check | What it finds |
 | --- | --- |
