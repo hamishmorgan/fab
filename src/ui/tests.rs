@@ -73,6 +73,11 @@ impl Fixture {
     }
 }
 
+/// A form body with the secret and the fields `fields`, which must need no encoding.
+fn form(fields: &str) -> String {
+    format!("secret={SECRET}&{fields}")
+}
+
 /// The position of `needle` in `page`, which must contain it.
 fn at(page: &str, needle: &str) -> usize {
     page.find(needle)
@@ -143,6 +148,7 @@ fn a_pull_request_links_to_the_repository_of_the_project_of_its_task() {
         "",
         None,
         &[],
+        None,
     )
     .unwrap()
     .id;
@@ -519,6 +525,7 @@ mod forms;
 mod limits;
 mod merged;
 mod objectives;
+mod priority;
 mod projects;
 mod pull_requests;
 mod status;

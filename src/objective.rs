@@ -232,6 +232,7 @@ pub(crate) fn assess(
                 &after,
                 None,
                 None,
+                None,
             )?
             .id;
             added.push(id);

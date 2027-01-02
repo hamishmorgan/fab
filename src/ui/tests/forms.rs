@@ -5,11 +5,6 @@
 use super::*;
 use crate::{event, objective, project};
 
-/// A form body with the secret and the fields `fields`, which must need no encoding.
-fn form(fields: &str) -> String {
-    format!("secret={SECRET}&{fields}")
-}
-
 /// The value of the header `name` of `response`.
 fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
     response

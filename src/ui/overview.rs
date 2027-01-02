@@ -1,9 +1,10 @@
 //! The overview: the status of the fab, which says whether the loop runs the tick, the open
 //! decisions, which block work, the running runs, the newest state of each usage limit, the open
-//! tasks as a tree of parents and subtasks, with the state on GitHub of the pull request of each and
-//! what each waiting task waits for, the objectives that are not retired, the tasks that were done
-//! most recently, the newest events, and, for the owner, the forms that add an objective, add a
-//! project, and end the pause at the usage limit.
+//! tasks as a tree of parents and subtasks in the order of their priority, with each priority other
+//! than the default, the state on GitHub of the pull request of each, and what each waiting task
+//! waits for, the objectives that are not retired, the tasks that were done most recently, the
+//! newest events, and, for the owner, the forms that add an objective, add a project, and end the
+//! pause at the usage limit.
 
 use super::html::Html;
 use super::{Ui, forms, limits, objective, parts};
@@ -155,6 +156,9 @@ fn tree(html: &mut Html, store: &Store, tasks: &[&Task], level: &[&Task]) -> Res
     for t in level {
         html.raw("<li>");
         parts::task_link(html, t.id, &t.title);
+        if t.priority != task::DEFAULT_PRIORITY {
+            html.text(&format!(" (priority {})", t.priority));
+        }
         if let Some(state) = pr_state::current(store, t.id)? {
             html.raw(" (");
             parts::pr_link(html, store, &t.project, state.pr)?;

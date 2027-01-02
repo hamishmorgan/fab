@@ -159,6 +159,11 @@ INSERT INTO events (actor, kind, subject, data)
 UPDATE routines SET every = 86400, event = NULL WHERE id IN (SELECT id FROM unscheduled);
 DROP TABLE unscheduled;
 "#,
+    r#"
+-- The priority of a task: the tick takes the open tasks with a higher priority first, and tasks
+-- of the same priority in the order of their ids.
+ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// An open store.
@@ -502,6 +507,28 @@ mod tests {
             conn.execute("UPDATE tasks SET project = 'nothing' WHERE id = 1", [])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_store_at_version_8_gets_the_default_priority_for_each_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let conn = Connection::open(&path).unwrap();
+        for step in &MIGRATIONS[..8] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 8;
+             INSERT INTO tasks (title) VALUES ('One');
+             INSERT INTO tasks (title) VALUES ('Two');",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path).unwrap();
+        let tasks = crate::task::list(&store, crate::task::States::All).unwrap();
+        let order: Vec<(i64, i64)> = tasks.iter().map(|t| (t.id, t.priority)).collect();
+        let default = crate::task::DEFAULT_PRIORITY;
+        assert_eq!(order, vec![(1, default), (2, default)]);
     }
 
     #[test]
