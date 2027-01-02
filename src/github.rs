@@ -2,29 +2,37 @@
 
 use crate::gate::{self, Mergeable, Outcome, Step};
 use crate::layout::Layout;
+use crate::project::Project;
 use crate::sandbox::Author;
 use crate::session::Run;
-use crate::tick::{Forge, Update};
+use crate::tick::{Forge, Forges, Update};
 use crate::trust::{Level, Record};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// A repository on GitHub, for example `owner/name`.
+/// The repository of a project on GitHub, for example `owner/name`.
 pub struct GitHub {
     repo: String,
+    /// The mirror of the repository.
+    mirror: PathBuf,
     /// The GitHub account of the owner. Only its review approves a change to a protected path.
     owner: String,
     layout: Layout,
 }
 
 impl GitHub {
-    /// Makes the mirror if it does not exist, and brings it up to date with GitHub.
-    pub fn new(repo: &str, owner: &str, layout: &Layout) -> Result<GitHub> {
-        let mirror = layout.mirror();
+    /// Makes the mirror of the repository of a project if it does not exist, and brings it up to
+    /// date with GitHub.
+    pub fn new(project: &Project, owner: &str, layout: &Layout) -> Result<GitHub> {
+        let repo = &project.repository;
+        let mirror = layout.mirror(&project.name);
         if !mirror.exists() {
+            if let Some(parent) = mirror.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
             let url = format!("https://github.com/{repo}");
             run(Command::new("git")
                 .args(["clone", "-q", "--bare", &url])
@@ -32,6 +40,7 @@ impl GitHub {
         }
         let github = GitHub {
             repo: repo.to_string(),
+            mirror,
             owner: owner.to_string(),
             layout: layout.clone(),
         };
@@ -94,6 +103,39 @@ impl GitHub {
     }
 }
 
+/// The forges of the repositories of some projects: each repository on GitHub with its own mirror.
+pub struct Repositories {
+    /// The forge of each repository, or the error that made it.
+    forges: Vec<(String, Result<GitHub, String>)>,
+}
+
+impl Repositories {
+    /// The forge of the fab, and a new forge for each other project. An error of one other
+    /// project stops only the tasks of that project.
+    pub fn new(fab: GitHub, projects: &[Project], owner: &str, layout: &Layout) -> Repositories {
+        let others = projects
+            .iter()
+            .map(|p| {
+                let forge = GitHub::new(p, owner, layout).map_err(|e| format!("{e:#}"));
+                (p.repository.clone(), forge)
+            })
+            .collect::<Vec<_>>();
+        let mut forges = vec![(fab.repo.clone(), Ok(fab))];
+        forges.extend(others);
+        Repositories { forges }
+    }
+}
+
+impl Forges for Repositories {
+    fn forge(&self, repository: &str) -> Result<&dyn Forge> {
+        match self.forges.iter().find(|(r, _)| r == repository) {
+            Some((_, Ok(forge))) => Ok(forge),
+            Some((_, Err(err))) => bail!("cannot reach {repository}: {err}"),
+            None => bail!("the tick has no forge for {repository}"),
+        }
+    }
+}
+
 impl Forge for GitHub {
     fn pull_request(&self, number: i64) -> Result<gate::PullRequest> {
         let pr = self.view(
@@ -137,11 +179,11 @@ impl Forge for GitHub {
             .parse()?;
         // The mirror has each change whole: the API of GitHub gives at most 3000 files of a pull
         // request. GitHub can make a head, for example when it updates a branch, so get it.
-        let mirror = self.layout.mirror();
-        if git(&mirror, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_err() {
-            git(&mirror, &["fetch", "-q", "--no-tags", "origin", &head])?;
+        let mirror = self.mirror.as_path();
+        if git(mirror, &["cat-file", "-e", &format!("{head}^{{commit}}")]).is_err() {
+            git(mirror, &["fetch", "-q", "--no-tags", "origin", &head])?;
         }
-        let level = level(&mirror, &head)?;
+        let level = level(mirror, &head)?;
         let reviews: Value = serde_json::from_str(&self.gh(&[
             "api",
             "--paginate",
@@ -180,10 +222,10 @@ impl Forge for GitHub {
         if !crate::sandbox::bundle(&self.layout.out(run.task, run.id), &bundle)? {
             return Ok(None);
         }
-        let mirror = self.layout.mirror();
+        let mirror = self.mirror.as_path();
         // A bundle is data: fetching it runs nothing from the clone of the builder.
         git(
-            &mirror,
+            mirror,
             &[
                 "fetch",
                 "-q",
@@ -192,23 +234,23 @@ impl Forge for GitHub {
                 "HEAD",
             ],
         )?;
-        let head = git(&mirror, &["rev-parse", "FETCH_HEAD"])?
+        let head = git(mirror, &["rev-parse", "FETCH_HEAD"])?
             .trim()
             .to_string();
         let reference = format!("refs/heads/{branch}");
-        let old = git(&mirror, &["rev-parse", "-q", "--verify", &reference])
+        let old = git(mirror, &["rev-parse", "-q", "--verify", &reference])
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
         // The branch can be ahead of the builder, for example after an update of the pull request.
         // A force push would then undo that work.
-        if contains(&mirror, &old, &head) {
+        if contains(mirror, &old, &head) {
             return Ok(Some(head));
         }
         // The repository is public, and CI finds a secret only after the push. The builder can
         // change the hooks of its clone, so code runs the check here.
-        no_secrets(&mirror, &head)?;
+        no_secrets(mirror, &head)?;
         git(
-            &mirror,
+            mirror,
             &[
                 "push",
                 "-q",
@@ -217,7 +259,7 @@ impl Forge for GitHub {
                 &format!("{head}:{reference}"),
             ],
         )?;
-        git(&mirror, &["update-ref", &reference, &head])?;
+        git(mirror, &["update-ref", &reference, &head])?;
         Ok(Some(head))
     }
 
@@ -315,7 +357,7 @@ impl Forge for GitHub {
 
     fn fetch(&self) -> Result<()> {
         git(
-            &self.layout.mirror(),
+            &self.mirror,
             &[
                 "fetch",
                 "-q",
@@ -713,6 +755,7 @@ mod tests {
         };
         let forge = GitHub {
             repo: "o/r".into(),
+            mirror: layout.mirror("fab"),
             owner: "o".into(),
             layout: layout.clone(),
         };
@@ -748,7 +791,7 @@ mod tests {
         std::os::unix::fs::symlink(&host, &bundle).unwrap();
         assert!(forge.push(&run, "task/7").is_err(), "a link");
         assert!(
-            !layout.mirror().join("FETCH_HEAD").exists(),
+            !layout.mirror("fab").join("FETCH_HEAD").exists(),
             "the mirror fetched nothing"
         );
         // A regular file: git fetches the copy that the push made. The mirror has no remote, so
@@ -756,7 +799,10 @@ mod tests {
         std::fs::remove_file(&bundle).unwrap();
         std::fs::copy(&host, &bundle).unwrap();
         assert!(forge.push(&run, "task/7").is_err(), "no remote");
-        assert!(layout.mirror().join("FETCH_HEAD").exists(), "the fetch");
+        assert!(
+            layout.mirror("fab").join("FETCH_HEAD").exists(),
+            "the fetch"
+        );
         assert_eq!(
             std::fs::read(layout.bundle(7)).unwrap(),
             std::fs::read(&host).unwrap()

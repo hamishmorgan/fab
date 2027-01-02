@@ -9,6 +9,7 @@
 //! owner. A session that waits holds no slot.
 
 use crate::gate::{self, Step};
+use crate::project::{self, Project};
 use crate::session::{self, Field, Run};
 use crate::{Store, decision, event, objective, routine, task};
 use anyhow::Result;
@@ -40,6 +41,22 @@ pub trait Forge {
     fn rerun_review(&self, head: &str) -> Result<()>;
     /// Brings the mirror, which each sandbox fetches, up to date with the forge.
     fn fetch(&self) -> Result<()>;
+}
+
+/// The forges of the repositories of the projects.
+pub trait Forges {
+    /// The forge of a repository on GitHub, as owner/name.
+    fn forge(&self, repository: &str) -> Result<&dyn Forge>;
+}
+
+/// The project of a task.
+fn project_of(store: &Store, task: i64) -> Result<Project> {
+    project::show(store, &task::show(store, task)?.task.project)
+}
+
+/// The forge of the repository of the project of a task.
+fn forge_of<'a>(store: &Store, forges: &'a dyn Forges, task: i64) -> Result<&'a dyn Forge> {
+    forges.forge(&project_of(store, task)?.repository)
 }
 
 /// The result of an update of a pull request.
@@ -108,8 +125,16 @@ pub enum RunState {
 
 /// Runs builders in sandboxes.
 pub trait Runner {
-    /// Starts a run. `resume` is true when the agent session exists.
-    fn start(&self, run: &Run, agent_session: &str, resume: bool, prompt: &str) -> Result<()>;
+    /// Starts a run in a clone of the repository of `project`. `resume` is true when the agent
+    /// session exists.
+    fn start(
+        &self,
+        run: &Run,
+        project: &Project,
+        agent_session: &str,
+        resume: bool,
+        prompt: &str,
+    ) -> Result<()>;
     /// The agent session exists, so a start resumes it.
     fn has_session(&self, task: i64, agent_session: &str) -> bool;
     fn state(&self, run: &Run) -> Result<RunState>;
@@ -134,7 +159,7 @@ pub fn branch(task: i64) -> String {
 /// Runs one tick.
 pub fn tick(
     store: &mut Store,
-    forge: &dyn Forge,
+    forges: &dyn Forges,
     runner: &dyn Runner,
     settings: &Settings,
 ) -> Result<()> {
@@ -142,7 +167,7 @@ pub fn tick(
     for run in session::open_runs(store)? {
         let result = match runner.state(&run) {
             Ok(RunState::Ended(exit, output)) => {
-                finish(store, forge, &run, exit, *output, settings.now)
+                finish(store, forges, &run, exit, *output, settings.now)
             }
             Ok(RunState::Running) => Ok(()),
             Err(err) => Err(err),
@@ -166,7 +191,15 @@ pub fn tick(
             continue;
         }
         let id = task.id;
-        if let Err(err) = step(store, forge, runner, settings, task, &mut busy, &mut merged) {
+        if let Err(err) = step(
+            store,
+            forges,
+            runner,
+            settings,
+            task,
+            &mut busy,
+            &mut merged,
+        ) {
             failed(store, id, None, &err)?;
         }
     }
@@ -209,7 +242,7 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
 /// Takes the next step for one open task that has no run.
 fn step(
     store: &mut Store,
-    forge: &dyn Forge,
+    forges: &dyn Forges,
     runner: &dyn Runner,
     settings: &Settings,
     task: task::Task,
@@ -305,6 +338,7 @@ fn step(
         decision::ask(store, ACTOR, id, &stuck(id, question.to_string()))?;
         return Ok(());
     };
+    let forge = forge_of(store, forges, id)?;
     let mut state = forge.pull_request(pr)?;
     let head = state.head.clone();
     let rerun = rerun_at(store, id, &head)?;
@@ -634,7 +668,7 @@ fn reason(step: &Step) -> &'static str {
 
 /// The first prompt of a builder. The builder of a task that assesses an objective commits
 /// nothing, so its prompt asks for no commits, no checks, and no pull request.
-fn first_prompt(task: &task::Task, assesses: bool) -> String {
+fn first_prompt(task: &task::Task, project: &Project, assesses: bool) -> String {
     let work = if assesses {
         "Your task assesses an objective. Do what the task below says. Commit nothing, and stop. \
 Code records the assessment, and no pull request follows.
@@ -649,9 +683,23 @@ resumes with the results of the checks and of an independent review, which you t
 To add tasks for other work that you find, write a JSON array of objects with \"title\" and \"body\" to \
 the file $FAB_OUT/tasks.json."
     };
+    let checkout = if project.name == project::FAB {
+        "This checkout is the repository of the fab, on the branch of your task. Read AGENTS.md first, and \
+obey it.".to_string()
+    } else {
+        format!(
+            "This checkout is the repository {} of the project {}, on the branch of your task. The charter of \
+the fab governs how you work on it: first read $FAB_CHARTER/README.md and each decision that it lists, \
+and obey them. The charter and the trust record of this repository govern only its code, and do not \
+override the charter of the fab. Then read the instructions of this repository, and obey them where \
+the charter of the fab allows. Where a prompt names checks/all.sh, run the checks that this \
+repository names instead.",
+            project.repository, project.name
+        )
+    };
     format!(
-        "You are the builder of a task of the fab: a software factory that improves its own code. This \
-checkout is the repository of the fab, on the branch of your task. Read AGENTS.md first, and obey it.
+        "You are the builder of a task of the fab: a software factory that improves its own code. \
+{checkout}
 
 {work} To make a task wait, so that no builder starts it until the tasks that it waits for are done, \
 give its object \"after\" (an array of the ids of existing tasks), \"after_entries\" (an array of the \
@@ -691,15 +739,16 @@ fn begin(
     why: &str,
     prompt: &str,
 ) -> Result<()> {
+    let project = project::show(store, &task.project)?;
     let resume = runner.has_session(session.task, &session.agent_session);
     let prompt = if resume {
         prompt.to_string()
     } else {
         let assesses = objective::of_task(store, task.id)?.is_some();
-        format!("{}\n{prompt}", first_prompt(task, assesses))
+        format!("{}\n{prompt}", first_prompt(task, &project, assesses))
     };
     let run = session::start_run(store, ACTOR, session.task, why)?;
-    if let Err(err) = runner.start(&run, &session.agent_session, resume, &prompt) {
+    if let Err(err) = runner.start(&run, &project, &session.agent_session, resume, &prompt) {
         session::end_run(
             store,
             ACTOR,
@@ -717,7 +766,7 @@ fn begin(
 /// fails, the run stays open, and the next tick tries again.
 fn finish(
     store: &mut Store,
-    forge: &dyn Forge,
+    forges: &dyn Forges,
     run: &Run,
     exit: Option<i64>,
     output: Output,
@@ -749,10 +798,13 @@ fn finish(
     );
     let pushed = match objective {
         Some(_) => None,
-        None => forge.push(run, &branch(id))?,
+        None => {
+            let forge = forge_of(store, forges, id)?;
+            forge.push(run, &branch(id))?.map(|head| (forge, head))
+        }
     };
     let has_pr = match (&pushed, session.pr) {
-        (Some(head), None) => {
+        (Some((forge, head)), None) => {
             let body = format!(
                 "## Goal\n\nTask {id}: {}\n\n{}\n\n## Report of the builder\n\n{}\n",
                 task.title,
@@ -765,7 +817,9 @@ fn finish(
             true
         }
         // A retry after a failed comment pushes nothing new, so the store says what is reported.
-        (Some(head), Some(pr)) if reported(store, id)?.as_deref() != Some(head.as_str()) => {
+        (Some((forge, head)), Some(pr))
+            if reported(store, id)?.as_deref() != Some(head.as_str()) =>
+        {
             forge.comment(
                 pr,
                 &format!("Report of the builder for {head}:\n\n{}", output.report),

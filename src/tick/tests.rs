@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::gate::{Mergeable, Outcome};
+use crate::project::Project;
 use crate::trust::Level;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -101,6 +102,8 @@ impl Forge for FakeForge {
 struct Started {
     run: i64,
     task: i64,
+    /// The name of the project whose repository the run clones.
+    project: String,
     resume: bool,
     prompt: String,
     /// The merged pull requests that the mirror had at the start, which the sandbox fetches.
@@ -121,7 +124,14 @@ struct FakeRunner {
 }
 
 impl Runner for FakeRunner {
-    fn start(&self, run: &Run, _agent_session: &str, resume: bool, prompt: &str) -> Result<()> {
+    fn start(
+        &self,
+        run: &Run,
+        project: &Project,
+        _agent_session: &str,
+        resume: bool,
+        prompt: &str,
+    ) -> Result<()> {
         if self.fail_start.replace(false) {
             anyhow::bail!("the sandbox failed");
         }
@@ -131,6 +141,7 @@ impl Runner for FakeRunner {
         self.started.borrow_mut().push(Started {
             run: run.id,
             task: run.task,
+            project: project.name.clone(),
             resume,
             prompt: prompt.into(),
             main: self.mirror.borrow().clone(),
@@ -152,10 +163,33 @@ impl Runner for FakeRunner {
     }
 }
 
+/// The repository of the second project of the tests.
+const SITE: &str = "owner/site";
+
+/// The forges of the tests: one for the repository of the fab, and one for [`SITE`]. Each other
+/// repository has no forge.
+struct FakeForges<'a> {
+    fab: &'a FakeForge,
+    site: &'a FakeForge,
+}
+
+impl Forges for FakeForges<'_> {
+    fn forge(&self, repository: &str) -> Result<&dyn Forge> {
+        match repository {
+            "hamishmorgan/fab" => Ok(self.fab),
+            SITE => Ok(self.site),
+            _ => anyhow::bail!("{repository} has no forge"),
+        }
+    }
+}
+
 struct Fab {
     _dir: tempfile::TempDir,
     store: Store,
+    /// The forge of the repository of the fab.
     forge: FakeForge,
+    /// The forge of [`SITE`].
+    site: FakeForge,
     runner: FakeRunner,
     slots: usize,
     /// The time of the next tick, in seconds since 1970.
@@ -175,6 +209,7 @@ impl Fab {
             _dir: dir,
             store,
             forge,
+            site: FakeForge::default(),
             runner,
             slots: 2,
             now: 1_800_000_000,
@@ -188,9 +223,13 @@ impl Fab {
     }
 
     fn tick(&mut self) {
+        let forges = FakeForges {
+            fab: &self.forge,
+            site: &self.site,
+        };
         tick(
             &mut self.store,
-            &self.forge,
+            &forges,
             &self.runner,
             &Settings {
                 slots: self.slots,
@@ -217,11 +256,17 @@ impl Fab {
             .find(|s| s.task == task)
             .unwrap()
             .run;
+        let project = task::show(&self.store, task).unwrap().task.project;
+        let forge = if project == crate::project::FAB {
+            &self.forge
+        } else {
+            &self.site
+        };
         if let Some(head) = push {
-            self.forge.pushes.borrow_mut().insert(task, head.into());
+            forge.pushes.borrow_mut().insert(task, head.into());
         }
         // As the bundle in the sandbox, the commits stay until the default branch has them.
-        output.commits = self.forge.pushes.borrow().contains_key(&task);
+        output.commits = forge.pushes.borrow().contains_key(&task);
         self.runner.ended.borrow_mut().insert(run, (exit, output));
     }
 
@@ -1651,3 +1696,5 @@ fn a_lost_assessment_resumes_with_a_prompt_that_asks_for_no_commits() {
     assert!(prompt.contains("lost"));
     assert!(prompt.contains("Commit nothing"));
 }
+
+mod projects;

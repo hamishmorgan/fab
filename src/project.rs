@@ -1,8 +1,8 @@
 //! Projects: each project is one repository, with its own charter and trust record. The fab is a
 //! project, and each task has a project.
 //!
-//! This module only keeps the records. The tick works on one repository, which it gets from its
-//! settings, not from the projects.
+//! This module only keeps the records. The tick works on the repository of the project of each
+//! task.
 
 use crate::{Store, event};
 use anyhow::{Context, Result, bail};

@@ -748,3 +748,15 @@ fn resume_records_who_ended_the_pause_at_the_usage_limit() {
     assert_eq!(events[0]["actor"], "tester");
     assert_eq!(fab.ok(&["events"]).as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn a_tick_refuses_a_repo_that_is_not_the_repository_of_the_fab() {
+    let fab = Fab::new();
+    let err = fab.fails(&["tick", "--repo", "someone/else"]);
+    assert!(
+        err.contains(
+            "--repo is someone/else, but the repository of the project fab is hamishmorgan/fab"
+        ),
+        "{err}"
+    );
+}

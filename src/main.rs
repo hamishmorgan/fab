@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use fab::github::GitHub;
+use fab::github::{GitHub, Repositories};
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
 use fab::{Store, decision, event, objective, project, routine, task, tick, wait};
@@ -93,11 +93,13 @@ enum Command {
         after_help = "The builders need the token of the agent in FAB_OAUTH_TOKEN, or in the line FAB_OAUTH_TOKEN= of ~/.config/fab/env."
     )]
     Tick {
-        /// The repository on GitHub, as owner/name.
+        /// The repository of the fab on GitHub, as owner/name. The tick takes the repository of each
+        /// task from its project, and refuses to run when this is not the repository of the
+        /// project fab.
         #[arg(long, env = "FAB_REPO")]
-        repo: String,
+        repo: Option<String>,
         /// The GitHub account of the owner, whose review approves a change to a protected path. The
-        /// default is the owner of the repository.
+        /// default is the owner of the repository of the fab.
         #[arg(long, env = "FAB_OWNER")]
         owner: Option<String>,
         /// The most builder runs at the same time, from 2 to 4.
@@ -469,9 +471,32 @@ fn run(cli: Cli) -> Result<()> {
             let before = event::list(&store, &newest)?.last().map(|e| e.id);
             let home = layout::default_home().context("set FAB_HOME or HOME")?;
             let layout = Layout { home };
-            let owner =
-                owner.unwrap_or_else(|| repo.split('/').next().unwrap_or_default().to_string());
-            let forge = GitHub::new(&repo, &owner, &layout)?;
+            let fab = project::show(&store, project::FAB)?;
+            if let Some(repo) = repo.filter(|r| !r.eq_ignore_ascii_case(&fab.repository)) {
+                anyhow::bail!(
+                    "--repo is {repo}, but the repository of the project fab is {}",
+                    fab.repository
+                );
+            }
+            let owner = owner.unwrap_or_else(|| {
+                let owner = fab.repository.split('/').next().unwrap_or_default();
+                owner.to_string()
+            });
+            // The forge of the fab is always up to date: its mirror gives the charter of the fab to
+            // the builders of the other projects.
+            let forge = GitHub::new(&fab, &owner, &layout)?;
+            let mut projects = Vec::new();
+            for t in task::list(&store, task::States::Open)? {
+                if t.project != project::FAB
+                    && !projects
+                        .iter()
+                        .any(|p: &project::Project| p.name == t.project)
+                {
+                    projects.push(project::show(&store, &t.project)?);
+                }
+            }
+            let author = forge.author()?;
+            let forges = Repositories::new(forge, &projects, &owner, &layout);
             let runner = Sandbox {
                 layout,
                 agent: fab::sandbox::which("claude")?,
@@ -482,13 +507,13 @@ fn run(cli: Cli) -> Result<()> {
                 token: token()?,
                 model,
                 timeout,
-                author: forge.author()?,
+                author,
             };
             let settings = tick::Settings {
                 slots,
                 now: fab::now(),
             };
-            tick::tick(&mut store, &forge, &runner, &settings)?;
+            tick::tick(&mut store, &forges, &runner, &settings)?;
             let after = event::Filter {
                 after: before,
                 ..Default::default()
