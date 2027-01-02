@@ -10,7 +10,12 @@ use anyhow::Result;
 pub fn table(html: &mut Html, store: &Store) -> Result<()> {
     let readings = limits::newest(store)?;
     if readings.is_empty() {
-        html.raw("<p>Unknown. No run that ended recently recorded the usage limits.</p>\n");
+        html.raw("<p>")
+            .text(&format!(
+                "Unknown. None of the {} runs that ended last recorded the usage limits.",
+                limits::RUNS
+            ))
+            .raw("</p>\n");
         return Ok(());
     }
     html.raw(
