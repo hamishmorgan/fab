@@ -1116,6 +1116,7 @@ fn finish(
         }
         (_, pr) => pr.is_some(),
     };
+    let actor = format!("builder/task-{id}");
     if let Some(wait) = &output.wait {
         // A retry after a failure of the forge makes the same waits again, and an id can appear
         // twice, so each wait is added once. The checks above leave only a cycle for the store to
@@ -1128,7 +1129,7 @@ fn finish(
             .collect();
         new.sort_unstable();
         new.dedup();
-        wait::add(store, &format!("builder/task-{id}"), id, &new)?;
+        wait::add(store, &actor, id, &new)?;
     }
     session::end_run(
         store,
@@ -1139,7 +1140,6 @@ fn finish(
         &output.limits,
         &output.report,
     )?;
-    let actor = format!("builder/task-{id}");
     // A resumed builder can write the tasks of its earlier runs again, so an open subtask with
     // the same title is not added again.
     let mut open: Vec<(String, i64)> = task::list(store, task::States::Open)?
