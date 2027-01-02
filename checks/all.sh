@@ -26,9 +26,32 @@ run() {
   "$@" || status=1
 }
 
+# Scans the changes that are not committed, also new files, as a commit that no branch has:
+# gitleaks git scans only commits, and the tick scans each commit before it pushes it.
+# The pre-commit hook does not cover this in the clone of a builder, which sets no core.hooksPath,
+# and a builder can run the checks before its last commit, so a new file that it commits after
+# them reaches the tick unscanned.
+uncommitted_secrets() {
+  local index tree commit
+  index=$(mktemp) || return 1
+  tree=$(GIT_INDEX_FILE=$index git read-tree HEAD && GIT_INDEX_FILE=$index git add -A &&
+    GIT_INDEX_FILE=$index git write-tree)
+  local status=$?
+  rm -f "$index"
+  ((status == 0)) || return 1
+  [[ $tree == "$(git rev-parse 'HEAD^{tree}')" ]] && return 0
+  commit=$(GIT_AUTHOR_NAME=checks GIT_AUTHOR_EMAIL=checks@localhost \
+    GIT_COMMITTER_NAME=checks GIT_COMMITTER_EMAIL=checks@localhost \
+    git commit-tree "$tree" -p HEAD -m "The changes that are not committed") || return 1
+  gitleaks git --no-banner --redact --log-opts "HEAD..$commit" .
+}
+
 run "charter format" checks/charter.sh
 run "shell scripts" shellcheck factory/*.sh checks/*.sh review/*.sh .githooks/pre-commit
 run "secrets" gitleaks git --no-banner --redact .
+# Not through run: shellcheck then finds no call of the function (SC2329), and fails.
+echo "== secrets in the changes that are not committed"
+uncommitted_secrets || status=1
 run "markdown lint" markdownlint-cli2 "**/*.md"
 run "rust format" cargo fmt --check
 run "rust lints" cargo clippy --locked --all-targets -- -D warnings
