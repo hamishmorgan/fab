@@ -7,9 +7,18 @@ impl Fixture {
     /// Adds the project `name`, with a task in it, and gives the id of the task.
     fn project_with_task(&mut self, name: &str, title: &str) -> i64 {
         project::add(&mut self.store, "tester", name, "an-owner/site").unwrap();
-        task::add_to(&mut self.store, "tester", Some(name), title, "", None, &[])
-            .unwrap()
-            .id
+        task::add_to(
+            &mut self.store,
+            "tester",
+            Some(name),
+            title,
+            "",
+            None,
+            &[],
+            None,
+        )
+        .unwrap()
+        .id
     }
 }
 
