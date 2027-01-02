@@ -2,7 +2,7 @@
 
 ## Value
 
-The owner, and agents that the owner directs in person, oversee the fab. Overseers give the fab work, prompt it to improve itself, and stop or correct it when it goes wrong. An overseer agent is not part of the fab, and it does not approve changes to [protected paths](protected-paths.md): only the owner does.
+The owner, and agents that the owner directs in person, oversee the fab. Overseers give the fab work, prompt it to improve itself, and stop or correct it when it goes wrong. An overseer agent is not part of the fab, and it approves only changes at the [trust level](trust-levels.md) `overseer`: only the owner approves changes to [protected paths](protected-paths.md).
 
 ## Reason
 

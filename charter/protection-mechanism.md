@@ -2,7 +2,7 @@
 
 ## Value
 
-Agents in the fab hold no credentials for the forge. Code pushes their commits, opens pull requests, and merges. The code merges a change only when the gate allows it, and the gate sends each change to a protected path to the owner. A ruleset on the default branch requires a pull request, and the checks `Checks` and `Review`.
+Agents in the fab hold no credentials for the forge. Code pushes their commits, opens pull requests, and merges. The code merges a change only when the gate allows it, and the gate sends each change to a protected path to the owner, and each change to a path at the level `overseer` to an overseer or the owner. A ruleset on the default branch requires a pull request, and the checks `Checks` and `Review`.
 
 ## Reason
 
