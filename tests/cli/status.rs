@@ -1,4 +1,4 @@
-//! Tests of the status of the tick.
+//! Tests of the status of the tick, and of the summary for the owner in it.
 
 use super::*;
 
@@ -55,4 +55,35 @@ fn the_status_and_its_file_have_no_token_from_the_error_of_a_tick() {
     let error = status["tick"]["error"].as_str().unwrap();
     assert!(error.contains("--repo is someone/"), "{error}");
     assert!(!status.to_string().contains("TOKEN-VALUE"), "{status}");
+}
+
+#[test]
+fn the_status_gives_what_waits_for_the_owner_and_what_happens() {
+    let fab = Fab::new();
+    fab.ok(&["task", "add", "--title", "One"]);
+    fab.ok(&["task", "add", "--title", "Two", "--after", "1"]);
+    let status = fab.ok(&["status"]);
+    let waits = status["waits"].as_array().unwrap();
+    assert_eq!(waits.len(), 1, "only the stale loop: {status}");
+    assert_eq!(waits[0]["command"], "journalctl --user -u fab");
+    assert_eq!(status["happening"]["waiting_tasks"], 1);
+    assert_eq!(status["happening"]["runs"], serde_json::json!([]));
+    fab.ok(&[
+        "decision",
+        "ask",
+        "--task",
+        "1",
+        "--question",
+        "Which store?",
+    ]);
+    let status = fab.ok(&["status"]);
+    let decision = &status["waits"][1];
+    assert_eq!(decision["link"], "/decisions/1");
+    assert!(
+        decision["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Which store?"),
+        "{status}"
+    );
 }
