@@ -10,6 +10,7 @@ mod decisions;
 mod events;
 mod forms;
 mod html;
+mod login;
 mod merged;
 mod objective;
 mod overview;
@@ -29,6 +30,7 @@ use html::Html;
 use std::path::PathBuf;
 
 pub use forms::secret;
+pub use login::{basic, key};
 pub use restart::Binary;
 pub use server::serve;
 
@@ -38,9 +40,11 @@ pub struct Ui {
     pub layout: Layout,
     /// The token of the agent, which no page shows.
     pub token: String,
-    /// The secret that each form has, and that each post needs: see [`forms`]. With no secret, the
-    /// UI refuses each post, as a read-only fab does.
+    /// The secret that each form has, and that each post needs: see [`forms`].
     pub secret: String,
+    /// The key of the owner: see [`login`]. With no key, the UI has no owner, and refuses each
+    /// post, as a read-only fab does.
+    pub key: String,
 }
 
 /// The answer to a request.
@@ -49,36 +53,48 @@ pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
     pub body: String,
-    /// Where a redirect sends the browser.
-    pub location: Option<String>,
+    /// More headers, such as the place that a redirect sends the browser to.
+    pub headers: Vec<(&'static str, String)>,
 }
 
 const HTML: &str = "text/html; charset=utf-8";
 
 impl Ui {
-    /// The answer to a GET request of `url`, a path with an optional query.
-    pub fn get(&self, url: &str) -> Response {
+    /// The answer to a GET request of `url`, a path with an optional query, with the header
+    /// `Authorization` `auth`. It only reads.
+    pub fn get(&self, url: &str, auth: Option<&str>) -> Response {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        if path == "/login" {
+            return self.login(auth);
+        }
+        let owner = self.is_owner(auth);
         let store = Store::open_read_only(&self.store);
-        match store.and_then(|store| self.route(&store, path, query)) {
+        match store.and_then(|store| self.route(&store, path, query, owner)) {
             Ok(Some(response)) => response,
             Ok(None) => self.error(404, "Not found", "The UI has no page at this path."),
             Err(err) => self.error(500, "Error", &format!("{err:#}")),
         }
     }
 
-    /// The answer for a path, or none if the UI has no page at the path.
-    fn route(&self, store: &Store, path: &str, query: &str) -> Result<Option<Response>> {
+    /// The answer for a path, or none if the UI has no page at the path. Only the `owner` gets the
+    /// forms.
+    fn route(
+        &self,
+        store: &Store,
+        path: &str,
+        query: &str,
+        owner: bool,
+    ) -> Result<Option<Response>> {
         if path == "/" {
             return Ok(Some(ok(overview::page(self, store)?)));
         }
         if path == "/tasks" {
             let state = param(query, "state");
             let before = param(query, "before").and_then(|b| b.parse().ok());
-            return Ok(Some(ok(tasks::page(self, store, state, before)?)));
+            return Ok(Some(ok(tasks::page(self, store, state, before, owner)?)));
         }
         if let Some(id) = id(path, "/tasks/") {
-            return Ok(task::page(self, store, id)?.map(ok));
+            return Ok(task::page(self, store, id, owner)?.map(ok));
         }
         if let Some(id) = id(path, "/objectives/") {
             return Ok(objective::page(self, store, id)?.map(ok));
@@ -91,7 +107,7 @@ impl Ui {
             )?)));
         }
         if let Some(id) = id(path, "/decisions/") {
-            return Ok(decisions::page(self, store, id)?.map(ok));
+            return Ok(decisions::page(self, store, id, owner)?.map(ok));
         }
         if path == "/merged" {
             return Ok(Some(ok(merged::page(self, store)?)));
@@ -111,7 +127,7 @@ impl Ui {
                     status: 200,
                     content_type: "text/plain; charset=utf-8",
                     body,
-                    location: None,
+                    headers: Vec::new(),
                 }));
             }
             if let Ok(id) = rest.parse() {
@@ -133,7 +149,7 @@ impl Ui {
             status,
             content_type: HTML,
             body: html.page(title),
-            location: None,
+            headers: Vec::new(),
         }
     }
 }
@@ -189,12 +205,22 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A redirect that sends the browser to `location`, with a GET.
+fn redirect(location: &str) -> Response {
+    Response {
+        status: 303,
+        content_type: "text/plain; charset=utf-8",
+        body: String::new(),
+        headers: vec![("Location", location.to_string())],
+    }
+}
+
 fn ok(body: String) -> Response {
     Response {
         status: 200,
         content_type: HTML,
         body,
-        location: None,
+        headers: Vec::new(),
     }
 }
 

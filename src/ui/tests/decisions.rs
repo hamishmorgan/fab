@@ -88,8 +88,8 @@ fn a_decision_before_any_run_has_no_run() {
 #[test]
 fn a_decision_that_does_not_exist_is_not_found() {
     let f = fixture();
-    assert_eq!(f.ui.get("/decisions/9").status, 404);
-    assert_eq!(f.ui.get("/decisions/x").status, 404);
+    assert_eq!(f.ui.get("/decisions/9", None).status, 404);
+    assert_eq!(f.ui.get("/decisions/x", None).status, 404);
 }
 
 #[test]

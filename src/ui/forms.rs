@@ -2,12 +2,19 @@
 //! finish, and drop a task. Each action calls the same function of the library as the command
 //! `fab`, with the actor `owner`, and a post changes nothing that the command cannot change.
 //!
-//! The UI has no authentication, so each post must show that it comes from a page of the UI. Each
+//! Only the owner changes the store. So only a request with the key of the owner, as [`login`]
+//! says, gets the forms, and a post without the key changes nothing. This keeps out each process
+//! on the host that reaches the port of the UI, such as an agent in its sandbox.
+//!
+//! The browser of the owner sends the key with each request to the UI, also with a post from a
+//! page of another site. So each post must also show that it comes from a page of the UI. Each
 //! form has the secret of the UI, which the process makes when it starts, and a post without it
 //! changes nothing. The pages of another site cannot read the secret: a browser does not let a
 //! page read the answer of another origin, and the server answers only requests to a loopback
 //! name, so a name of another site that resolves to a loopback address does not make the UI its
 //! origin. The server also refuses a post with an `Origin` of another site.
+//!
+//! [`login`]: super::login
 
 use super::html::Html;
 use super::{Response, Ui, decode};
@@ -26,6 +33,21 @@ pub fn secret() -> Result<String> {
         .and_then(|mut random| random.read_exact(&mut bytes))
         .context("cannot read random bytes for the secret of the UI")?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether a page for the `owner` gets forms. If it does not, adds a note that says why.
+pub(super) fn offer(html: &mut Html, ui: &Ui, owner: bool) -> bool {
+    if owner {
+        return true;
+    }
+    if ui.key.is_empty() {
+        html.raw("<p class=\"note\">This UI is read-only: it changes nothing.</p>\n");
+    } else {
+        html.raw(
+            "<p class=\"note\"><a href=\"/login\">Log in</a> as the owner to change this.</p>\n",
+        );
+    }
+    false
 }
 
 /// Starts a form that posts to `action`, with the secret of the UI.
@@ -88,14 +110,15 @@ impl Form {
 }
 
 impl Ui {
-    /// The answer to a POST request of `path` with the form body `body`. It changes the store only
-    /// when the form has the secret of the UI.
-    pub fn post(&self, path: &str, body: &str) -> Response {
-        let form = Form::parse(body);
-        if self.secret.is_empty() {
-            return self.error(403, "Refused", "This UI is read-only: it changes nothing.");
+    /// The answer to a POST request of `path` with the form body `body`, and the header
+    /// `Authorization` `auth`. It changes the store only when `auth` has the key of the owner, and
+    /// the form has the secret of the UI.
+    pub fn post(&self, path: &str, auth: Option<&str>, body: &str) -> Response {
+        if !self.is_owner(auth) {
+            return self.unauthorized();
         }
-        if !same(form.get("secret"), &self.secret) {
+        let form = Form::parse(body);
+        if self.secret.is_empty() || !same(form.get("secret"), &self.secret) {
             return self.error(
                 403,
                 "Refused",
@@ -107,12 +130,7 @@ impl Ui {
             return self.error(404, "Not found", "The UI has no form at this path.");
         };
         match self.act(&action, &form) {
-            Ok(location) => Response {
-                status: 303,
-                content_type: "text/plain; charset=utf-8",
-                body: String::new(),
-                location: Some(location),
-            },
+            Ok(location) => super::redirect(&location),
             Err(err) => self.error(400, "Refused", &format!("{err:#}")),
         }
     }
@@ -191,7 +209,7 @@ fn open(ui: &Ui) -> Result<Store> {
 }
 
 /// `given` is `secret`, in a time that does not depend on where they differ.
-fn same(given: &str, secret: &str) -> bool {
+pub(super) fn same(given: &str, secret: &str) -> bool {
     given.len() == secret.len()
         && given
             .bytes()

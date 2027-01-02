@@ -20,7 +20,13 @@ const FILTERS: [(&str, States); 4] = [
 
 /// The page of the tasks in the state `state` (by default all), with an id smaller than
 /// `before`, or of the newest tasks.
-pub fn page(ui: &Ui, store: &Store, state: Option<String>, before: Option<i64>) -> Result<String> {
+pub fn page(
+    ui: &Ui,
+    store: &Store,
+    state: Option<String>,
+    before: Option<i64>,
+    owner: bool,
+) -> Result<String> {
     let (name, states) = FILTERS
         .into_iter()
         .find(|(name, _)| Some(*name) == state.as_deref())
@@ -70,15 +76,17 @@ pub fn page(ui: &Ui, store: &Store, state: Option<String>, before: Option<i64>) 
         );
         html.raw("<p>").link(&href, "Older tasks").raw("</p>\n");
     }
-    html.raw("<h2>Add a task</h2>\n");
-    forms::start(&mut html, ui, "/tasks");
-    html.raw(
-        "<p><label>Title <input name=\"title\" size=\"80\" required></label></p>\
-         <p><label>Body<br><textarea name=\"body\" rows=\"10\" cols=\"80\"></textarea></label></p>\
-         <p><label>Parent <input name=\"parent\" size=\"6\"></label> \
-         <label>Project <input name=\"project\" size=\"12\"></label> \
-         <label>Waits for <input name=\"after\" size=\"20\" placeholder=\"6, 7\"></label></p>\
-         <p><button>Add</button></p></form>\n",
-    );
+    if forms::offer(&mut html, ui, owner) {
+        html.raw("<h2>Add a task</h2>\n");
+        forms::start(&mut html, ui, "/tasks");
+        html.raw(
+            "<p><label>Title <input name=\"title\" size=\"80\" required></label></p>\
+             <p><label>Body<br><textarea name=\"body\" rows=\"10\" cols=\"80\"></textarea></label></p>\
+             <p><label>Parent <input name=\"parent\" size=\"6\"></label> \
+             <label>Project <input name=\"project\" size=\"12\"></label> \
+             <label>Waits for <input name=\"after\" size=\"20\" placeholder=\"6, 7\"></label></p>\
+             <p><button>Add</button></p></form>\n",
+        );
+    }
     Ok(html.page("Tasks"))
 }

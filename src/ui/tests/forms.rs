@@ -1,5 +1,6 @@
-//! Tests of the forms of the UI: each form takes an action of the command `fab` as the owner, and
-//! each post needs the secret of the UI.
+//! Tests of the forms of the UI: each form takes an action of the command `fab` as the owner. Only
+//! the owner sees the forms, and each post needs the credential of the owner and the secret of the
+//! forms.
 
 use super::*;
 use crate::event;
@@ -9,12 +10,23 @@ fn form(fields: &str) -> String {
     format!("secret={SECRET}&{fields}")
 }
 
+/// The value of the header `name` of `response`.
+fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
+    response
+        .headers
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.as_str())
+}
+
 impl Fixture {
-    /// The place that a post of `form` to `url` sends the browser to, after a 303.
+    /// The place that a post of `form` to `url` by the owner sends the browser to, after a 303.
     fn post(&self, url: &str, form: &str) -> String {
-        let response = self.ui.post(url, form);
+        let response = self.ui.post(url, Some(auth().as_str()), form);
         assert_eq!(response.status, 303, "{url}: {}", response.body);
-        response.location.expect("a 303 has a location")
+        header(&response, "Location")
+            .expect("a 303 has a location")
+            .to_string()
     }
 
     /// The newest event about `subject`.
@@ -32,7 +44,7 @@ fn the_page_of_an_open_decision_has_a_form_that_answers_it_as_the_owner() {
     let mut f = fixture();
     let task = f.task("The task", "", None);
     let id = f.ask(task, "A question?");
-    let page = f.page(&format!("/decisions/{id}"));
+    let page = f.owner_page(&format!("/decisions/{id}"));
     at(&page, &format!("action=\"/decisions/{id}/answer\""));
     at(&page, &format!("name=\"secret\" value=\"{SECRET}\""));
     let location = f.post(
@@ -44,7 +56,7 @@ fn the_page_of_an_open_decision_has_a_form_that_answers_it_as_the_owner() {
     assert_eq!(d.answer.as_deref(), Some("Yes, do it.\nThen stop."));
     assert_eq!(f.newest(&format!("decision/{id}")).actor, "owner");
     // An answered decision has no form.
-    let page = f.page(&format!("/decisions/{id}"));
+    let page = f.owner_page(&format!("/decisions/{id}"));
     assert!(!page.contains("<form"), "{page}");
 }
 
@@ -53,7 +65,7 @@ fn the_tasks_page_has_a_form_that_adds_a_task_as_the_owner() {
     let mut f = fixture();
     let parent = f.task("The parent", "", None);
     let other = f.task("The other", "", None);
-    let page = f.page("/tasks");
+    let page = f.owner_page("/tasks");
     at(&page, "action=\"/tasks\"");
     at(&page, &format!("name=\"secret\" value=\"{SECRET}\""));
     let location = f.post(
@@ -81,13 +93,13 @@ fn the_tasks_page_has_a_form_that_adds_a_task_as_the_owner() {
 fn the_page_of_an_open_task_has_forms_that_edit_finish_and_drop_it_as_the_owner() {
     let mut f = fixture();
     let id = f.task("Old title", "Old body", None);
-    let page = f.page(&format!("/tasks/{id}"));
+    let page = f.owner_page(&format!("/tasks/{id}"));
     for action in ["edit", "done", "drop"] {
         at(&page, &format!("action=\"/tasks/{id}/{action}\""));
     }
     // The form of the edit has the text of the task.
     at(&page, "value=\"Old title\"");
-    at(&page, ">Old body</textarea>");
+    at(&page, ">\nOld body</textarea>");
 
     // Only the changed text goes in the edit.
     let location = f.post(
@@ -107,7 +119,7 @@ fn the_page_of_an_open_task_has_forms_that_edit_finish_and_drop_it_as_the_owner(
     assert_eq!(task::show(&f.store, id).unwrap().task.state, "done");
     assert_eq!(f.newest(&format!("task/{id}")).actor, "owner");
     // A task that is not open has no forms.
-    let page = f.page(&format!("/tasks/{id}"));
+    let page = f.owner_page(&format!("/tasks/{id}"));
     assert!(!page.contains("<form"), "{page}");
 
     let other = f.task("Other", "", None);
@@ -124,15 +136,38 @@ fn the_page_of_an_open_task_has_forms_that_edit_finish_and_drop_it_as_the_owner(
 }
 
 #[test]
+fn the_edit_form_keeps_a_body_that_starts_with_a_new_line() {
+    let mut f = fixture();
+    let id = f.task("Title", "\nBody", None);
+    // A browser drops the first new line after the start tag of a textarea, so the page has one
+    // more.
+    at(
+        &f.owner_page(&format!("/tasks/{id}")),
+        ">\n\nBody</textarea>",
+    );
+    f.post(
+        &format!("/tasks/{id}/edit"),
+        &form("title=New&body=%0D%0ABody"),
+    );
+    let edit = f.newest(&format!("task/{id}"));
+    assert!(edit.data.get("body").is_none(), "{}", edit.data);
+}
+
+#[test]
 fn a_post_that_the_library_refuses_shows_the_error_and_changes_nothing() {
     let mut f = fixture();
     let id = f.task("The task", "", None);
-    let response = f.ui.post(&format!("/tasks/{id}/drop"), &form("reason=+"));
+    let response = f.ui.post(
+        &format!("/tasks/{id}/drop"),
+        Some(auth().as_str()),
+        &form("reason=+"),
+    );
     assert_eq!(response.status, 400, "{}", response.body);
     at(&response.body, "a drop needs a reason");
-    let response = f.ui.post("/tasks", &form("title=T&parent=x"));
+    let response =
+        f.ui.post("/tasks", Some(auth().as_str()), &form("title=T&parent=x"));
     assert_eq!(response.status, 400, "{}", response.body);
-    let response = f.ui.post("/tasks/9/done", &form(""));
+    let response = f.ui.post("/tasks/9/done", Some(auth().as_str()), &form(""));
     assert_eq!(response.status, 400, "{}", response.body);
     assert_eq!(task::list(&f.store, task::States::All).unwrap().len(), 1);
     assert_eq!(task::show(&f.store, id).unwrap().task.state, "open");
@@ -143,9 +178,67 @@ fn a_post_without_the_secret_changes_nothing() {
     let mut f = fixture();
     let id = f.task("The task", "", None);
     for body in ["", "secret=", "secret=WRONG", "secret=SECRET-VALUEX"] {
-        let response = f.ui.post(&format!("/tasks/{id}/done"), body);
+        let response =
+            f.ui.post(&format!("/tasks/{id}/done"), Some(auth().as_str()), body);
         assert_eq!(response.status, 403, "{body}: {}", response.body);
     }
+    assert_eq!(task::show(&f.store, id).unwrap().task.state, "open");
+}
+
+#[test]
+fn a_client_without_the_key_of_the_owner_gets_no_forms_and_changes_nothing() {
+    let mut f = fixture();
+    let id = f.task("The task", "", None);
+    let decision = f.ask(id, "A question?");
+    // A process on the host, such as an agent in its sandbox, reads the pages, but not the secret.
+    for url in [
+        "/tasks".to_string(),
+        format!("/tasks/{id}"),
+        format!("/decisions/{decision}"),
+    ] {
+        let page = f.page(&url);
+        assert!(!page.contains("<form"), "{page}");
+        assert!(!page.contains(SECRET), "{page}");
+        at(&page, "href=\"/login\"");
+    }
+    let wrong = login::basic("wrong");
+    let bearer = format!("Bearer {KEY}");
+    for auth in [None, Some(wrong.as_str()), Some(bearer.as_str())] {
+        let response = f.ui.post(&format!("/tasks/{id}/done"), auth, &form(""));
+        assert_eq!(response.status, 401, "{auth:?}: {}", response.body);
+    }
+    assert_eq!(task::show(&f.store, id).unwrap().task.state, "open");
+}
+
+#[test]
+fn the_login_asks_the_browser_for_the_key_of_the_owner() {
+    let f = fixture();
+    let response = f.ui.get("/login", None);
+    assert_eq!(response.status, 401, "{}", response.body);
+    at(
+        header(&response, "WWW-Authenticate").unwrap(),
+        "Basic realm=",
+    );
+    at(&response.body, "ui-key");
+    let response = f.ui.get("/login", Some(auth().as_str()));
+    assert_eq!(response.status, 303, "{}", response.body);
+    assert_eq!(header(&response, "Location"), Some("/"));
+}
+
+#[test]
+fn a_read_only_ui_has_no_key_and_refuses_each_post() {
+    let mut f = fixture();
+    let id = f.task("The task", "", None);
+    f.ui.key = String::new();
+    let page = f.page_as(&format!("/tasks/{id}"), Some(login::basic("").as_str()));
+    assert!(!page.contains("<form"), "{page}");
+    at(&page, "read-only");
+    let response = f.ui.post(
+        &format!("/tasks/{id}/done"),
+        Some(login::basic("").as_str()),
+        &form(""),
+    );
+    assert_eq!(response.status, 401, "{}", response.body);
     assert_eq!(task::show(&f.store, id).unwrap().task.state, "open");
 }
 
@@ -153,19 +246,16 @@ fn a_post_without_the_secret_changes_nothing() {
 fn a_post_to_a_path_with_no_action_is_not_found_and_a_get_of_an_action_changes_nothing() {
     let mut f = fixture();
     let id = f.task("The task", "", None);
-    assert_eq!(f.ui.post("/", &form("")).status, 404);
-    assert_eq!(f.ui.post("/tasks/x/done", &form("")).status, 404);
-    assert_eq!(f.ui.get(&format!("/tasks/{id}/done")).status, 404);
-    assert_eq!(task::show(&f.store, id).unwrap().task.state, "open");
-}
-
-#[test]
-fn a_ui_with_no_secret_refuses_each_post() {
-    let mut f = fixture();
-    let id = f.task("The task", "", None);
-    f.ui.secret = String::new();
-    let response = f.ui.post(&format!("/tasks/{id}/done"), "secret=");
-    assert_eq!(response.status, 403, "{}", response.body);
-    at(&response.body, "read-only");
+    assert_eq!(f.ui.post("/", Some(auth().as_str()), &form("")).status, 404);
+    assert_eq!(
+        f.ui.post("/tasks/x/done", Some(auth().as_str()), &form(""))
+            .status,
+        404
+    );
+    assert_eq!(
+        f.ui.get(&format!("/tasks/{id}/done"), Some(auth().as_str()))
+            .status,
+        404
+    );
     assert_eq!(task::show(&f.store, id).unwrap().task.state, "open");
 }

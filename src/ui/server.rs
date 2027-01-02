@@ -52,8 +52,8 @@ pub fn serve(
             .with_header(header("Content-Type", answer.content_type))
             // A browser reads a file as its type says, so it does not read a transcript as HTML.
             .with_header(header("X-Content-Type-Options", "nosniff"));
-        if let Some(location) = &answer.location {
-            response.add_header(header("Location", location));
+        for (name, value) in &answer.headers {
+            response.add_header(header(name, value));
         }
         // A client that went away does not stop the server.
         let _ = request.respond(response);
@@ -76,11 +76,12 @@ fn answer(ui: &Ui, request: &mut Request) -> super::Response {
         );
     };
     let origin = field("Origin");
+    let auth = field("Authorization");
     match request.method() {
-        Method::Get => ui.get(request.url()),
+        Method::Get => ui.get(request.url(), auth.as_deref()),
         Method::Post => {
             // A browser sends the origin of the page of a form. A client that sends none needs
-            // the secret of the forms all the same.
+            // the key of the owner and the secret of the forms all the same.
             if origin.is_some_and(|origin| origin != format!("http://{host}")) {
                 return plain(403, "The UI refuses a form from a page of another site.");
             }
@@ -93,7 +94,11 @@ fn answer(ui: &Ui, request: &mut Request) -> super::Response {
                 return plain(400, "The form is not text, or it is too long.");
             }
             let url = request.url();
-            ui.post(url.split_once('?').map_or(url, |(path, _)| path), &body)
+            ui.post(
+                url.split_once('?').map_or(url, |(path, _)| path),
+                auth.as_deref(),
+                &body,
+            )
         }
         _ => plain(
             405,
@@ -117,7 +122,7 @@ fn plain(status: u16, text: &str) -> super::Response {
         status,
         content_type: "text/plain; charset=utf-8",
         body: format!("{text}\n"),
-        location: None,
+        headers: Vec::new(),
     }
 }
 

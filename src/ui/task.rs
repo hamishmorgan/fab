@@ -8,7 +8,7 @@ use crate::{Store, decision, routine, session, task};
 use anyhow::Result;
 
 /// The page of task `id`, or none if the task does not exist.
-pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
+pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<String>> {
     let tasks = task::list(store, task::States::All)?;
     let Some(t) = tasks.iter().find(|t| t.id == id) else {
         return Ok(None);
@@ -98,7 +98,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
             .raw("</td></tr>\n");
     }
     html.raw("</table>\n");
-    if t.state == "open" {
+    if t.state == "open" && forms::offer(&mut html, ui, owner) {
         change(&mut html, ui, t);
     }
     Ok(Some(html.page(&format!("Task {id}: {}", t.title))))
@@ -110,7 +110,7 @@ fn change(html: &mut Html, ui: &Ui, t: &task::Task) {
     forms::start(html, ui, &format!("/tasks/{}/edit", t.id));
     html.raw("<p><label>Title <input name=\"title\" size=\"80\" required value=\"")
         .text(&t.title)
-        .raw("\"></label></p><p><label>Body<br><textarea name=\"body\" rows=\"10\" cols=\"80\">")
+        .raw("\"></label></p><p><label>Body<br><textarea name=\"body\" rows=\"10\" cols=\"80\">\n")
         .text(&t.body)
         .raw("</textarea></label></p><p><button>Edit</button></p></form>\n");
     forms::start(html, ui, &format!("/tasks/{}/done", t.id));

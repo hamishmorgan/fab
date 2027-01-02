@@ -86,7 +86,7 @@ pub fn list(ui: &Ui, store: &Store, state: Option<String>) -> Result<String> {
 }
 
 /// The page of decision `id`, or none if the decision does not exist.
-pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
+pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<String>> {
     let Some(d) = decision::get(store, id)? else {
         return Ok(None);
     };
@@ -128,7 +128,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
         }
     }
     parts::decision(&mut html, &d);
-    if d.answer.is_none() {
+    if d.answer.is_none() && forms::offer(&mut html, ui, owner) {
         html.raw("<h2>Answer</h2>\n");
         forms::start(&mut html, ui, &format!("/decisions/{id}/answer"));
         html.raw(

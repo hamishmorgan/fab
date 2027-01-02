@@ -129,8 +129,8 @@ fn the_page_of_an_objective_has_its_statement_state_routines_assessments_and_tas
 #[test]
 fn an_objective_that_does_not_exist_is_not_found() {
     let f = fixture();
-    assert_eq!(f.ui.get("/objectives/9").status, 404);
-    assert_eq!(f.ui.get("/objectives/x").status, 404);
+    assert_eq!(f.ui.get("/objectives/9", None).status, 404);
+    assert_eq!(f.ui.get("/objectives/x", None).status, 404);
 }
 
 #[test]
