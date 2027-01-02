@@ -29,7 +29,7 @@ pub struct Task {
     pub waiting: bool,
 }
 
-/// A task, the decisions that it asked for, its session, and its runs.
+/// A task, the decisions that it asked for, its session, its runs, and the state of its pull request.
 #[derive(Debug, Serialize)]
 pub struct Details {
     pub task: Task,
@@ -38,6 +38,8 @@ pub struct Details {
     pub session: Option<Session>,
     /// The runs of the session, oldest first.
     pub runs: Vec<Run>,
+    /// The newest state of the pull request of the task, if the tick read it.
+    pub pull_request: Option<crate::pr_state::State>,
 }
 
 /// Which tasks to list.
@@ -331,6 +333,7 @@ pub fn show(store: &Store, id: i64) -> Result<Details> {
         decisions: decision::for_task(store, id)?,
         session: session::get(store, id)?,
         runs: session::runs(store, id)?,
+        pull_request: crate::pr_state::current(store, id)?,
     })
 }
 
