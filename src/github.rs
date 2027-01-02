@@ -518,6 +518,12 @@ fn no_secrets(repo: &Path, branch: &str, head: &str) -> Result<()> {
             "--redact",
             "--exit-code",
             &LEAK.to_string(),
+        ])
+        .args([
+            "--report-format",
+            "json",
+            "--report-path",
+            "-",
             "--log-opts",
         ])
         .arg(format!("{branch}..{head}"))
@@ -526,15 +532,45 @@ fn no_secrets(repo: &Path, branch: &str, head: &str) -> Result<()> {
         .context("cannot run gitleaks")?;
     match scan.status.code() {
         Some(0) => Ok(()),
-        Some(LEAK) => Err(crate::tick::refuse(format!(
-            "the secret check (gitleaks) found a secret in the commits of the builder, so the tick does not push them. To see each finding, run `gitleaks git --no-banner --redact --log-opts {branch}..HEAD .`, and rewrite each commit that has one, so that no commit in {branch}..HEAD has it"
-        ))),
+        Some(LEAK) => {
+            let findings = match findings(&scan.stdout) {
+                Ok(list) => format!("It gives each finding without its text:\n\n{list}\n"),
+                Err(e) => format!("The tick could not read the report of gitleaks: {e:#}.\n\n"),
+            };
+            Err(crate::tick::refuse(format!(
+                "the secret check (gitleaks) found possible secrets in the commits of the builder, so the tick does not push them. {findings}For a real secret, remove it. For a false positive, change the text so that the rule does not match it, for example with a test value that the test builds at run time. Do not add a gitleaks:allow comment. Then rewrite each commit that has a finding, so that no commit in {branch}..HEAD has one. Before you stop, run `gitleaks git --no-banner --redact --log-opts {branch}..HEAD .`, and fix what it finds"
+            )))
+        }
         _ => bail!(
             "the secret check failed with {}, so the tick does not push the commits of the builder: {}",
             scan.status,
             String::from_utf8_lossy(&scan.stderr).trim()
         ),
     }
+}
+
+/// The findings in a JSON report of gitleaks, as a markdown list. Only the rule, the file, the
+/// line, and the commit of each, so that no text of a secret leaves the report.
+fn findings(report: &[u8]) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Finding {
+        #[serde(rename = "RuleID")]
+        rule_id: String,
+        file: String,
+        start_line: u64,
+        commit: String,
+    }
+    let findings: Vec<Finding> = serde_json::from_slice(report)?;
+    Ok(findings
+        .iter()
+        .map(|f| {
+            format!(
+                "- rule {} at {}:{}, in commit {}\n",
+                f.rule_id, f.file, f.start_line, f.commit
+            )
+        })
+        .collect())
 }
 
 /// The branch head `old` has the commit `head`: it is the same commit, or a later one.
@@ -737,10 +773,14 @@ mod tests {
             "leak",
         );
         let err = no_secrets(repo, "trunk", &leak).unwrap_err();
-        assert!(
-            err.downcast_ref::<crate::tick::Refusal>().is_some(),
-            "{err}"
-        );
+        let refusal = &err
+            .downcast_ref::<crate::tick::Refusal>()
+            .expect("a secret refuses the run")
+            .0;
+        // The builder gets the place of each finding, and never the text of the secret.
+        let place = format!("rule github-pat at b.toml:1, in commit {leak}");
+        assert!(refusal.contains(&place), "{refusal}");
+        assert!(!refusal.contains(&token[..36]), "no secret text: {refusal}");
         // A config that gitleaks cannot read is an error of the check.
         std::fs::write(repo.join(".gitleaks.toml"), "not [valid toml").unwrap();
         let err = no_secrets(repo, "trunk", &leak).unwrap_err();

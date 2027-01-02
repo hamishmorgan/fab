@@ -29,6 +29,7 @@ run() {
 run "charter format" checks/charter.sh
 run "shell scripts" shellcheck factory/*.sh checks/*.sh review/*.sh .githooks/pre-commit
 run "secrets" gitleaks git --no-banner --redact .
+run "secrets in the changes that are not committed" checks/uncommitted-secrets.sh
 run "markdown lint" markdownlint-cli2 "**/*.md"
 run "rust format" cargo fmt --check
 run "rust lints" cargo clippy --locked --all-targets -- -D warnings

@@ -10,6 +10,7 @@ checks/all.sh            protected
 factory/loop.sh          protected
 factory/*.service        protected
 checks/charter.sh        protected
+checks/uncommitted-secrets.sh protected
 review/*                 protected
 src/*                    protected
 Cargo.toml               protected
