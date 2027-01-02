@@ -2,8 +2,8 @@
 //! on after the tick ends.
 //!
 //! The sandbox makes the host read-only. `/tmp`, `/home`, `/root`, `/run/user`, and the home of the
-//! user of the tick, where keys, tokens, and agent sockets are, are private and empty, except for
-//! the command `fab` at `/run/user/fab/bin`. Of the host,
+//! user of the tick, where keys, tokens, and agent sockets are, are private, and show only the
+//! binds of the sandbox. Of the host,
 //! only the clone of the task, the home of the agent, and the output directory of the run are
 //! writable. The clone is of the mirror of the repository of the project of the task. The mirror is
 //! read-only, so that the run can fetch the branch of the task and the newest default branch. The
