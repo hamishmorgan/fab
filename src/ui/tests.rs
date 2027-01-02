@@ -385,6 +385,7 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
     let routine = f.routine(text, text, routine::Trigger::Event(text.into()));
     let objective = f.objective(text, text);
     f.assess(objective, false, text, &[text]);
+    f.pr_event(child, "pr.merged", 1);
     let pages = [
         "/",
         &format!("/objectives/{objective}"),
@@ -397,6 +398,7 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
         "/tasks",
         "/decisions",
         "/decisions/1",
+        "/merged",
     ]
     .iter()
     .map(|url| f.page(url))
@@ -457,5 +459,6 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
 }
 
 mod decisions;
+mod merged;
 mod objectives;
 mod tasks;
