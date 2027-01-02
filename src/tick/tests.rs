@@ -1411,6 +1411,26 @@ fn the_first_prompt_names_the_role_of_the_task() {
 }
 
 #[test]
+fn an_auditor_task_starts_no_run_and_gets_no_session() {
+    let mut fab = Fab::new();
+    let id = fab.add("Audit");
+    set_role(&fab, id, "auditor");
+    fab.tick();
+    fab.tick();
+    assert_eq!(fab.starts(), 0);
+    assert!(session::get(&fab.store, id).unwrap().is_none());
+    let decisions = fab.open_decisions();
+    assert_eq!(decisions.len(), 1);
+    assert!(
+        decisions[0]
+            .question
+            .contains("no prompt for the role auditor"),
+        "{}",
+        decisions[0].question
+    );
+}
+
+#[test]
 fn a_role_of_assessor_without_a_routine_of_the_objective_records_no_assessment() {
     let mut fab = Fab::new();
     let (id, _) = assessing(&mut fab);

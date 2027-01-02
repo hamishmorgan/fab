@@ -210,6 +210,10 @@ fn step(
     busy: &mut usize,
     merged: &mut bool,
 ) -> Result<()> {
+    // A role with no prompt gets no session, so that its error is the only question for the owner.
+    if task.role == Role::Auditor {
+        return Err(no_prompt(task.role));
+    }
     let id = task.id;
     let decisions = decision::for_task(store, id)?;
     // A notice tells the owner something, and holds no task.
