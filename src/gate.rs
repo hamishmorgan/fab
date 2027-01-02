@@ -38,7 +38,7 @@ pub struct PullRequest {
     pub merged: bool,
     pub draft: bool,
     pub mergeable: Mergeable,
-    /// The default branch has commits that the pull request does not have.
+    /// The base branch of the pull request has commits that the pull request does not have.
     pub behind: bool,
     pub checks: Outcome,
     pub review: Outcome,
@@ -71,7 +71,7 @@ pub enum Step {
     FixReview,
     /// The change conflicts with the default branch: the builder rebases it.
     FixConflict,
-    /// The change is behind the default branch: code updates the branch, and the checks and the
+    /// The change is behind its base branch: code updates the branch, and the checks and the
     /// review run again on the result.
     Update,
     /// The review ended with an error, which says nothing about the change: the review runs

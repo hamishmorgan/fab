@@ -28,7 +28,7 @@ pub trait Forge {
     /// Opens a pull request, and gives its number.
     fn open(&self, branch: &str, title: &str, body: &str) -> Result<i64>;
     fn comment(&self, number: i64, body: &str) -> Result<()>;
-    /// Merges the default branch into the branch of a pull request.
+    /// Merges the base branch into the branch of a pull request.
     fn update(&self, number: i64) -> Result<Update>;
     /// Asks the owner to review a pull request.
     fn request_review(&self, number: i64) -> Result<()>;
