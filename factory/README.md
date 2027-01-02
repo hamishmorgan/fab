@@ -30,7 +30,7 @@ A stop or a restart of `fab.service` does not end the runs of builders: each run
 
 ## Add a project
 
-The tick works on the repository of the project of each task, as [`README.md`](../README.md#projects) says. To add a project, first prepare its repository on GitHub: invite the account of the fab as a collaborator with the role Write, and give the repository what README.md says that it needs, with a ruleset on `main` that requires the checks. Then add the project with `fab project add --name <name> --repository <owner>/<name>`, and its tasks with `fab task add --project <name>`. The next tick with an open task of the project makes its mirror in `~/.local/share/fab/mirrors/`.
+The tick works on the repository of the project of each task, as [`README.md`](../README.md#projects) says. To add a project, first prepare its repository on GitHub: invite the account of the fab as a collaborator with the role Write, and give the repository what README.md says that it needs, with a ruleset on its default branch that requires the checks. Then add the project with `fab project add --name <name> --repository <owner>/<name>`, and its tasks with `fab task add --project <name>`. The next tick with an open task of the project makes its mirror in `~/.local/share/fab/mirrors/`.
 
 ## Run the UI
 
