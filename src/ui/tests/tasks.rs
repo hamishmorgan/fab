@@ -141,3 +141,25 @@ fn the_filter_keeps_only_the_dropped_tasks() {
     assert!(!page.contains("A done task"), "{page}");
     at(&f.page("/tasks"), "href=\"/tasks?state=dropped\"");
 }
+
+#[test]
+fn the_pages_of_the_tasks_show_the_role_and_the_actor_of_each_task() {
+    let mut f = fixture();
+    let built = f.task("A builder task", "", None);
+    let objective = f.objective("Tested", "Each command has a test.");
+    let (assessed, _) = f.assess(objective, true, "It holds.", &[]);
+    let page = f.page(&format!("/tasks/{built}"));
+    at(&page, "Role: builder. ");
+    at(&page, "Added by tester at ");
+    let page = f.page(&format!("/tasks/{assessed}"));
+    at(&page, "Role: assessor. ");
+    at(&page, "Added by routine/");
+    let page = f.page("/tasks");
+    at(&page, "<th>Role</th><th>Added by</th>");
+    let row = |id: i64| {
+        let row = &page[at(&page, &format!("href=\"/tasks/{id}\""))..];
+        row[..at(row, "</tr>")].to_string()
+    };
+    at(&row(built), "<td>builder</td><td>tester</td>");
+    at(&row(assessed), "<td>assessor</td><td>routine/");
+}
