@@ -16,3 +16,4 @@ fab task done 2
 
 The event of an edit keeps the old and the new text, and the event of a drop keeps the reason.
 `fab task list` and `fab task show` give the role of each task, `assessor` for a task from a routine of an objective and `builder` for the others, and the actor who added it, as the UI does.
+Nobody needs the answers of a dropped task, so a drop closes the open decisions of the task: each gets the answer `Closed: task <id> was dropped: <reason>`, and the event `decision.closed`, and no builder gets the answer.

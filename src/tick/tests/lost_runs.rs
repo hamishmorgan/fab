@@ -28,7 +28,7 @@ fn a_lost_run_resumes_with_the_same_reason_and_a_second_loss_goes_to_the_owner()
     assert_eq!(fab.starts(), 3);
     let decisions = fab.open_decisions();
     assert_eq!(decisions.len(), 1);
-    assert!(decisions[0].question.contains("lost"));
+    assert!(decisions[0].question.contains("no exit status"));
 
     // After the answer, a loss resumes again with no question.
     fab.answer_last("Try again.");

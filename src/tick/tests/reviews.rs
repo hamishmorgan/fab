@@ -87,7 +87,7 @@ fn a_review_that_ends_with_an_error_runs_again_after_a_wait_and_then_goes_to_the
     assert_eq!(reruns(&fab), vec!["h1"]);
     let open = fab.open_decisions();
     assert_eq!(open.len(), 1);
-    assert!(open[0].question.contains("the review ended with an error"));
+    assert!(open[0].question.contains("ended with an error again"));
     assert_eq!(open[0].options.len(), 2);
 }
 
