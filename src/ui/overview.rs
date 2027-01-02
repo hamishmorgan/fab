@@ -1,17 +1,16 @@
-//! The overview: the status of the fab, which says whether the loop runs the tick, the open
-//! decisions, which block work, the running runs, the newest state of each usage limit, the open
-//! tasks as a tree of parents and subtasks in the order of their priority, with each priority other
-//! than the default, the state on GitHub of the pull request of each, and what each waiting task
-//! waits for, the objectives that are not retired, the tasks that were done most recently, the
-//! newest events, and, for the owner, the forms that add an objective, add a project, and end the
-//! pause at the usage limit.
+//! The overview: what waits for the owner and what happens now, the status of the fab, which says
+//! whether the loop runs the tick, the open decisions, which block work, the newest state of each
+//! usage limit, the open tasks as a tree of parents and subtasks in the order of their priority,
+//! with each priority other than the default, the state on GitHub of the pull request of each, and
+//! what each waiting task waits for, the objectives that are not retired, the tasks that were done
+//! most recently, the newest events, and, for the owner, the forms that add an objective, add a
+//! project, and end the pause at the usage limit.
 
 use super::html::Html;
-use super::{Ui, forms, limits, objective, parts};
-use crate::layout::Layout;
+use super::{Ui, forms, limits, objective, parts, summary};
 use crate::pr_state;
 use crate::task::{self, Task};
-use crate::{Store, decision, event, session, status};
+use crate::{Store, decision, event, status};
 use anyhow::Result;
 
 /// The number of events that the overview shows.
@@ -22,7 +21,9 @@ pub(super) const DONE: u32 = 10;
 
 pub fn page(ui: &Ui, store: &Store, owner: bool) -> Result<String> {
     let mut html = Html::new(&ui.token);
-    status(&mut html, store, &ui.layout)?;
+    let status = status::get(store, &ui.layout, crate::now());
+    summary::show(&mut html, &crate::summary::get(store, status.as_ref())?);
+    show_status(&mut html, status);
     let tasks = task::list(store, task::States::All)?;
     let title = |id: i64| {
         tasks
@@ -41,25 +42,6 @@ pub fn page(ui: &Ui, store: &Store, owner: bool) -> Result<String> {
         parts::task_link(&mut html, d.task, title(d.task));
         html.raw(":</p>\n");
         parts::decision(&mut html, d);
-    }
-
-    html.raw("<h2>Running runs</h2>\n");
-    let runs = session::open_runs(store)?;
-    if runs.is_empty() {
-        html.raw("<p>None.</p>\n");
-    } else {
-        html.raw("<ul>");
-        for run in &runs {
-            html.raw("<li>");
-            html.link(&format!("/runs/{}", run.id), &format!("Run {}", run.id))
-                .text(&format!(
-                    " ({}, started at {}) of ",
-                    run.reason, run.started_at
-                ));
-            parts::task_link(&mut html, run.task, title(run.task));
-            html.raw("</li>");
-        }
-        html.raw("</ul>\n");
     }
 
     html.raw("<h2>Usage limits</h2>\n");
@@ -193,16 +175,16 @@ fn tree(html: &mut Html, store: &Store, tasks: &[&Task], level: &[&Task]) -> Res
 
 /// The status of the fab: the end of the last tick, with a warning when it is old, its error, and
 /// the pause at the usage limit.
-fn status(html: &mut Html, store: &Store, layout: &Layout) -> Result<()> {
+fn show_status(html: &mut Html, status: Result<status::Status>) {
     html.raw("<h2>Status</h2>\n");
     // A status that cannot be read does not hide the rest of the overview.
-    let status = match status::get(store, layout, crate::now()) {
+    let status = match status {
         Ok(status) => status,
         Err(err) => {
             html.raw("<p class=\"alert\">The status cannot be read:</p>\n<pre>")
                 .text(&format!("{err:#}"))
                 .raw("</pre>\n");
-            return Ok(());
+            return;
         }
     };
     if let Some(until) = &status.limited_until {
@@ -230,5 +212,4 @@ fn status(html: &mut Html, store: &Store, layout: &Layout) -> Result<()> {
             .text(&(status::STALE / 60).to_string())
             .raw(" minutes. The loop does not run, is paused, or cannot build the newest code: its log is in <code>journalctl --user -u fab</code>.</p>\n");
     }
-    Ok(())
 }
