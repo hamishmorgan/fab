@@ -818,3 +818,26 @@ fn a_tick_that_fails_records_its_error_in_the_status() {
     assert!(status["tick"]["at"].as_str().unwrap().ends_with('Z'));
     assert!(fab.home.path().join("state/last-tick").is_file());
 }
+
+#[test]
+fn the_status_and_its_file_have_no_token_from_the_error_of_a_tick() {
+    let fab = Fab::new();
+    // The tick refuses this --repo, and its error names it.
+    let out = fab_command(fab.home.path())
+        .env("FAB_OAUTH_TOKEN", "TOKEN-VALUE")
+        .args(["tick", "--repo", "someone/TOKEN-VALUE"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("TOKEN-VALUE")
+    );
+    let file = std::fs::read_to_string(fab.home.path().join("state/last-tick")).unwrap();
+    assert!(!file.contains("TOKEN-VALUE"), "{file}");
+    let status = fab.ok(&["status"]);
+    let error = status["tick"]["error"].as_str().unwrap();
+    assert!(error.contains("--repo is someone/"), "{error}");
+    assert!(!status.to_string().contains("TOKEN-VALUE"), "{status}");
+}

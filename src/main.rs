@@ -544,13 +544,18 @@ fn run(cli: Cli) -> Result<()> {
                 slots,
                 now: fab::now(),
             };
+            let home = layout::default_home().context("set FAB_HOME or HOME")?;
+            let layout = Layout { home };
             let result = run_tick(&mut store, &path, repo, owner, model, timeout, &settings);
-            // The status shows that the loop runs, also when the tick fails.
-            let error = result.as_ref().err().map(|err| format!("{err:#}"));
+            // The status shows that the loop runs, also when the tick fails. `fab status` prints
+            // the error, so the file gets it without the token of the agent. With no token, the
+            // error cannot have it.
+            let error = result.as_ref().err().map(|err| {
+                let error = format!("{err:#}");
+                token().map_or_else(|_| error.clone(), |t| fab::sandbox::redact(&error, &t))
+            });
             // The error of the tick comes first: it can be the cause of an error of the record.
-            let recorded = layout::default_home()
-                .context("set FAB_HOME or HOME")
-                .and_then(|home| status::ticked(&Layout { home }, fab::now(), error.as_deref()));
+            let recorded = status::ticked(&layout, fab::now(), error.as_deref());
             result?;
             recorded?;
             let after = event::Filter {
