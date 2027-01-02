@@ -5,7 +5,7 @@
 use super::html::Html;
 use super::{Ui, forms, parts};
 use crate::{Store, decision, pr_state, routine, session, task};
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 /// The page of task `id`, or none if the task does not exist.
 pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<String>> {
@@ -13,7 +13,6 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
     let Some(t) = tasks.iter().find(|t| t.id == id) else {
         return Ok(None);
     };
-    let origin = task::origin(store, id)?.context("the task does not exist")?;
     let mut html = Html::new(&ui.token);
     html.raw("<p>")
         .text(&format!("State: {}. ", t.state))
@@ -22,8 +21,8 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
         } else {
             ""
         })
-        .text(&format!("Role: {}. ", origin.role))
-        .text(&match &origin.actor {
+        .text(&format!("Role: {}. ", t.role))
+        .text(&match &t.actor {
             Some(actor) => format!("Added by {actor} at {}. ", t.created_at),
             None => format!("Added at {}. ", t.created_at),
         })

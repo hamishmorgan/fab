@@ -56,9 +56,9 @@ pub fn page(
         html.raw("</td><td>")
             .text(&t.state)
             .raw("</td><td>")
-            .text(&s.origin.role)
+            .text(&t.role)
             .raw("</td><td>")
-            .text(s.origin.actor.as_deref().unwrap_or_default())
+            .text(t.actor.as_deref().unwrap_or_default())
             .raw("</td><td>");
         if let Some(parent) = t.parent {
             html.link(&format!("/tasks/{parent}"), &format!("Task {parent}"));
