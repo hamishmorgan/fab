@@ -69,9 +69,11 @@ fn the_first_prompt_of_an_assessment_asks_for_no_commits() {
     assert!(prompt.contains("$FAB_OUT/decision.json"));
     assert!(!prompt.contains("without the commits of this task"));
     assert!(prompt.contains(
-        "Before you add a task, run `fab task list`, and `git log origin/main` after `git fetch origin`."
+        "Before you add a task, run `fab task list`, and `git log origin/HEAD` after `git fetch origin`."
     ));
-    assert!(prompt.contains("no open task and no commit on main already does its work"));
+    assert!(
+        prompt.contains("no open task and no commit on the default branch already does its work")
+    );
     assert!(!prompt.contains("your own change"));
 }
 

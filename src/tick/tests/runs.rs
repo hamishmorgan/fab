@@ -29,9 +29,11 @@ fn the_first_prompt_says_what_the_sandbox_hides() {
     ));
     assert!(prompt.contains("give it \"after\" with the id of this task, 1."));
     assert!(prompt.contains(
-        "Before you add a task, run `fab task list`, and `git log origin/main` after `git fetch origin`."
+        "Before you add a task, run `fab task list`, and `git log origin/HEAD` after `git fetch origin`."
     ));
-    assert!(prompt.contains("no open task and no commit on main already does its work"));
+    assert!(
+        prompt.contains("no open task and no commit on the default branch already does its work")
+    );
     assert!(prompt.contains("Add no task for work that your own change does."));
 }
 

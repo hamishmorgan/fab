@@ -680,7 +680,6 @@ fn reason(step: &Step) -> &'static str {
 /// The first prompt of a builder. The builder of a task that assesses an objective commits
 /// nothing, so its prompt asks for no commits, no checks, and no pull request, and does not tell it
 /// to make the tasks that it adds wait for its own task or to add no task for work of its own change.
-/// Each builder checks the open tasks and the default branch before it adds a task.
 fn first_prompt(task: &task::Task, project: &Project, assesses: bool) -> String {
     let starts = if assesses {
         String::new()
@@ -692,8 +691,8 @@ task, {}. Add no task for work that your own change does.",
             task.id
         )
     };
-    let check = "Before you add a task, run `fab task list`, and `git log origin/main` after `git fetch origin`. \
-Add the task only if no open task and no commit on main already does its work.";
+    let check = "Before you add a task, run `fab task list`, and `git log origin/HEAD` after `git fetch origin`. \
+Add the task only if no open task and no commit on the default branch already does its work.";
     let work = if assesses {
         "Your task assesses an objective. Do what the task below says. Commit nothing, and stop. \
 Code records the assessment, and no pull request follows.
