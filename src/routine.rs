@@ -1,10 +1,10 @@
 //! Routines: templates for tasks that the tick adds by itself, on a schedule or on an event.
 //!
 //! A routine does not add a task while the last task that it added is open, and the routine of an
-//! objective does not add a task while any assessment of the objective is open. The routine of an
-//! objective also fires when the tasks of the last assessment of the objective are all done or
-//! dropped. The owner and overseers manage routines with the command `fab`. A builder only adds
-//! tasks.
+//! objective does not add a task while any assessment of the objective is open. A routine of an
+//! objective fires on its schedule, and when the last assessment of the objective added tasks and
+//! they are all done or dropped; its event trigger does not fire. The owner and overseers manage
+//! routines with the command `fab`. A builder only adds tasks.
 
 use crate::{Store, event, task, task::Task};
 use anyhow::{Context, Result, bail};
@@ -177,7 +177,15 @@ pub(crate) fn fire(store: &mut Store, now: u64) -> Result<Vec<i64>> {
             if routine.state != "active" || task_is_open(tx, &routine)? {
                 return Ok(None);
             }
-            let data = match triggered(tx, &routine, now)? {
+            // An objective is assessed only on a schedule and when the tasks of its last
+            // assessment are done, so the event trigger of its routine does not fire.
+            let takes_trigger = routine.objective.is_none() || routine.every.is_some();
+            let trigger = if takes_trigger {
+                triggered(tx, &routine, now)?
+            } else {
+                None
+            };
+            let data = match trigger {
                 Some(data) => Some(data),
                 None => routine
                     .objective
@@ -242,7 +250,7 @@ fn triggered(tx: &Transaction, routine: &Routine, now: i64) -> Result<Option<ser
 /// Whether the last task of the routine is open, or, for the routine of an objective, any
 /// assessment of the objective.
 fn task_is_open(tx: &Transaction, routine: &Routine) -> Result<bool> {
-    let open: bool = match routine.objective {
+    Ok(match routine.objective {
         Some(objective) => tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM tasks t JOIN routines r ON t.routine = r.id
              WHERE r.objective = ?1 AND t.state = 'open')",
@@ -257,8 +265,7 @@ fn task_is_open(tx: &Transaction, routine: &Routine) -> Result<bool> {
             )
             .optional()?
             .unwrap_or(false),
-    };
-    Ok(open)
+    })
 }
 
 /// The id of the oldest event of `kind` after the event `seen`.

@@ -200,25 +200,32 @@ fn no_routine_of_an_objective_fires_while_an_assessment_of_it_is_open() {
     let objective = crate::objective::add(&mut store, "owner", "Tested", "A state.", HOUR)
         .unwrap()
         .id;
+    let every = Trigger::Every(HOUR);
+    store
+        .change(|tx| insert(tx, "owner", "Assess", "", &every, Some(objective)))
+        .unwrap();
+    // Both schedules are due, and the second waits while the assessment of the first is open.
+    let first = fire(&mut store, T).unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(fire(&mut store, T).unwrap().is_empty());
+    task::done(&mut store, "owner", first[0]).unwrap();
+    let second = fire(&mut store, T).unwrap();
+    assert_eq!(second.len(), 1);
+    let routine = |t: i64| task::show(&store, t).unwrap().task.routine;
+    assert_ne!(routine(first[0]), routine(second[0]));
+}
+
+#[test]
+fn the_event_trigger_of_a_routine_of_an_objective_adds_no_assessment() {
+    let (_dir, mut store) = store();
+    let objective = crate::objective::add(&mut store, "owner", "Tested", "A state.", HOUR)
+        .unwrap()
+        .id;
+    assert_eq!(fire_and_finish(&mut store, T), 1);
     let trigger = Trigger::Event("pr.merged".into());
     store
         .change(|tx| insert(tx, "owner", "Assess", "", &trigger, Some(objective)))
         .unwrap();
     merged(&mut store);
-    // The schedule fires, and the event waits while the assessment of the schedule is open.
-    let first = fire(&mut store, T).unwrap();
-    assert_eq!(first.len(), 1);
-    assert!(fire(&mut store, T + HOUR).unwrap().is_empty());
-    task::done(&mut store, "owner", first[0]).unwrap();
-    let second = fire(&mut store, T + HOUR).unwrap();
-    assert_eq!(second.len(), 1);
-    task::done(&mut store, "owner", second[0]).unwrap();
-    let third = fire(&mut store, T + HOUR).unwrap();
-    assert_eq!(third.len(), 1);
-    let routines: Vec<Option<i64>> = [first[0], second[0], third[0]]
-        .iter()
-        .map(|&t| task::show(&store, t).unwrap().task.routine)
-        .collect();
-    assert_eq!(routines[0], routines[1]);
-    assert_ne!(routines[1], routines[2]);
+    assert_eq!(fire_and_finish(&mut store, T), 0);
 }

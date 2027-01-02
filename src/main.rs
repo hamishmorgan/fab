@@ -235,7 +235,7 @@ enum RoutineCommand {
 #[derive(Subcommand)]
 enum ObjectiveCommand {
     /// Add an objective, and a routine that assesses it on a schedule. The tick also assesses it
-    /// again when the tasks of its last assessment are all done or dropped.
+    /// again when its last assessment added tasks and they are all done or dropped.
     Add {
         #[arg(long)]
         title: String,
