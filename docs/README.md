@@ -1,6 +1,7 @@
 # How the fab works
 
 - [How it works](how-it-works.md)
+- [Usage limits](limits.md)
 - [Projects](projects.md)
 - [Routines](routines.md)
 - [Queue work with after](waits.md)

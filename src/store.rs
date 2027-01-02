@@ -390,6 +390,7 @@ mod tests {
             &run,
             Some(0),
             &usage,
+            &[],
             "It is TOKEN-VALUE.",
         )
         .unwrap();

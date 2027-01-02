@@ -1,6 +1,6 @@
 # The UI
 
-`fab ui` serves web pages about the store and the runs: the status of the fab, the open decisions, the running runs, the tasks with their projects, the projects with their repositories, tasks, and events, the routines with their tasks and events, the objectives with their assessments and the tasks that they added, the events, and each run with its report, prompt, and transcript.
+`fab ui` serves web pages about the store and the runs: the status of the fab, the open decisions, the running runs, the usage limits, the tasks with their projects, the projects with their repositories, tasks, and events, the routines with their tasks and events, the objectives with their assessments and the tasks that they added, the events, and each run with its report, prompt, and transcript.
 The overview shows the status first, as [the status of the fab](status.md) says.
 A page lists all decisions, newest first, with a filter for open, answered, or all decisions.
 The page of each decision shows its full text, who asked it, who answered it, its task, and the newest run of its task that started before the decision.
