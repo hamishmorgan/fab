@@ -1,6 +1,7 @@
 //! Tests of the questions that the tick asks the owner: each says in plain words what happened,
 //! the evidence, what each option does with its exact command, and the recommended option and why.
 
+use super::assessments::{assessed, assessing};
 use super::*;
 
 /// The only open question, which the test checks for plain words.

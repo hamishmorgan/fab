@@ -57,7 +57,7 @@ fn a_builder_entry_can_wait_for_tasks_and_for_earlier_entries() {
 }
 
 #[test]
-fn a_builder_entry_that_waits_for_a_later_entry_or_a_missing_task_adds_no_tasks() {
+fn a_builder_entry_that_waits_for_a_later_entry_or_a_missing_task_adds_no_tasks_and_resumes() {
     for after in [
         r#""after_entries": [2]"#,
         r#""after_entries": [1]"#,
@@ -72,12 +72,9 @@ fn a_builder_entry_that_waits_for_a_later_entry_or_a_missing_task_adds_no_tasks(
         .unwrap();
         fab.end(task, Some("h1"), output);
         fab.tick();
-        assert_eq!(fab.failures(), 1, "{after}");
         assert_eq!(task::list(&fab.store, task::States::Open).unwrap().len(), 1);
-        assert_eq!(
-            session::open_runs(&fab.store).unwrap().len(),
-            1,
-            "the run stays open"
-        );
+        assert!(fab.forge.opened.borrow().is_empty(), "{after}");
+        assert_eq!(fab.starts(), 2, "the builder resumes with the reason");
+        assert!(fab.last_prompt().contains("tasks.json"), "{after}");
     }
 }

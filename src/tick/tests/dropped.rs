@@ -26,5 +26,5 @@ fn a_dropped_task_does_not_start() {
 
 #[test]
 fn the_option_to_drop_a_task_names_the_command_to_drop_it() {
-    assert!(drop_task(7).contains("fab task drop 7 --reason"));
+    assert!(drop_task(7, "x").contains("fab task drop 7 --reason"));
 }
