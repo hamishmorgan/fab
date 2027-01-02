@@ -5,7 +5,7 @@ use crate::event;
 
 impl Fixture {
     /// Records an event about pull request `pr` of `task`, as the tick does.
-    fn pr_event(&mut self, task: i64, kind: &str, pr: i64) {
+    pub(super) fn pr_event(&mut self, task: i64, kind: &str, pr: i64) {
         self.store
             .change(|tx| {
                 let data = serde_json::json!({"pr": pr, "head": "abc"});
