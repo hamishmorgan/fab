@@ -667,8 +667,19 @@ fn reason(step: &Step) -> &'static str {
 }
 
 /// The first prompt of a builder. The builder of a task that assesses an objective commits
-/// nothing, so its prompt asks for no commits, no checks, and no pull request.
+/// nothing, so its prompt asks for no commits, no checks, and no pull request, and does not tell it
+/// to make the tasks that it adds wait for its own task.
 fn first_prompt(task: &task::Task, project: &Project, assesses: bool) -> String {
+    let starts = if assesses {
+        String::new()
+    } else {
+        format!(
+            " The builder of a task that you add starts at once from the default branch, without the commits of this \
+task. If the new task builds on or changes the code of this task, give it \"after\" with the id of this \
+task, {}.",
+            task.id
+        )
+    };
     let work = if assesses {
         "Your task assesses an objective. Do what the task below says. Commit nothing, and stop. \
 Code records the assessment, and no pull request follows.
@@ -703,7 +714,7 @@ repository names instead.",
 
 {work} To make a task wait, so that no builder starts it until the tasks that it waits for are done, \
 give its object \"after\" (an array of the ids of existing tasks), \"after_entries\" (an array of the \
-positions of earlier entries in the same array; the first entry is 1), or both. If the task needs a \
+positions of earlier entries in the same array; the first entry is 1), or both.{starts} If the task needs a \
 decision by the owner, write an object with \"question\", \"options\" (an array of strings), and \
 \"recommendation\" to $FAB_OUT/decision.json, and stop. This session resumes with the answer.
 

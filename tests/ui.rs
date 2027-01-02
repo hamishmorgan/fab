@@ -86,11 +86,11 @@ fn the_ui_serves_the_pages_of_the_store_on_the_loopback_address() {
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     assert!(page.contains("text/html; charset=utf-8"), "{page}");
     assert!(page.contains("A &lt;task&gt;"), "{page}");
-    let post = request(
+    let put = request(
         addr,
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        "PUT / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
     );
-    assert!(post.starts_with("HTTP/1.1 405"), "{post}");
+    assert!(put.starts_with("HTTP/1.1 405"), "{put}");
     // Through an SSH tunnel, the port of the host name can be another port.
     let tunnel = request(
         addr,
@@ -185,4 +185,90 @@ fn the_ui_serves_the_fix_when_the_store_has_another_version() {
     assert!(page.starts_with("HTTP/1.1 500"), "{page}");
     assert!(page.contains("schema version 99"), "{page}");
     assert!(page.contains("newest build"), "{page}");
+}
+
+/// Sends a request with `method` to `path` of the server at `addr`, with the headers `headers`,
+/// each with its end of line, and the form `form`, and gives the whole response.
+fn send(addr: &str, method: &str, path: &str, headers: &str, form: &str) -> String {
+    request(
+        addr,
+        &format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{headers}Content-Type: \
+             application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{form}",
+            form.len()
+        ),
+    )
+}
+
+/// The key of the owner in the tests.
+const KEY: &str = "the-owner-knows-it";
+
+#[test]
+fn a_form_of_the_ui_adds_a_task_as_the_owner_and_only_for_the_owner() {
+    let home = tempfile::tempdir().unwrap();
+    fab(home.path()).args(["task", "list"]).output().unwrap();
+    std::fs::write(home.path().join("ui-key"), format!("{KEY}\n")).unwrap();
+    let owner = format!("Authorization: {}\r\n", fab::ui::basic(KEY));
+    let (_server, addr) = start(fab(home.path()));
+    let addr = addr.as_str();
+
+    // A process without the key, such as an agent in its sandbox, reads the pages, without the
+    // secret, and cannot post.
+    let page = send(addr, "GET", "/tasks", "", "");
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(!page.contains("name=\"secret\""), "{page}");
+    let login = send(addr, "GET", "/login", "", "");
+    assert!(login.starts_with("HTTP/1.1 401"), "{login}");
+    assert!(login.contains("WWW-Authenticate: Basic"), "{login}");
+
+    let page = send(addr, "GET", "/tasks", &owner, "");
+    let (_, rest) = page.split_once("name=\"secret\" value=\"").unwrap();
+    let (secret, _) = rest.split_once('"').unwrap();
+    let origin = format!("Origin: http://{addr}\r\n");
+    let form = format!("secret={secret}&title=X");
+    let stranger = send(addr, "POST", "/tasks", &origin, &form);
+    assert!(stranger.starts_with("HTTP/1.1 401"), "{stranger}");
+
+    // A page of another site cannot post, also in the browser of the owner, and with the secret.
+    for other in ["Origin: http://example.com\r\n", "Origin: null\r\n"] {
+        let cross = send(addr, "POST", "/tasks", &format!("{owner}{other}"), &form);
+        assert!(cross.starts_with("HTTP/1.1 403"), "{cross}");
+    }
+    let guess = send(
+        addr,
+        "POST",
+        "/tasks",
+        &format!("{owner}{origin}"),
+        "secret=guess&title=X",
+    );
+    assert!(guess.starts_with("HTTP/1.1 403"), "{guess}");
+
+    let added = send(
+        addr,
+        "POST",
+        "/tasks",
+        &format!("{owner}{origin}"),
+        &format!("secret={secret}&title=From+the+UI"),
+    );
+    assert!(added.starts_with("HTTP/1.1 303"), "{added}");
+    assert!(added.contains("Location: /tasks/1"), "{added}");
+    // A client that sends no Origin needs the key and the secret.
+    let added = send(
+        addr,
+        "POST",
+        "/tasks",
+        &owner,
+        &format!("secret={secret}&title=Second"),
+    );
+    assert!(added.starts_with("HTTP/1.1 303"), "{added}");
+
+    let list = fab(home.path()).args(["events"]).output().unwrap();
+    let events: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    let events = events.as_array().unwrap();
+    assert_eq!(events.len(), 2, "{events:?}");
+    for event in events {
+        assert_eq!(event["kind"], "task.added");
+        assert_eq!(event["actor"], "owner");
+    }
+    assert_eq!(events[0]["data"]["title"], "From the UI");
 }

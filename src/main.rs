@@ -117,10 +117,10 @@ enum Command {
         #[arg(long, env = "FAB_BUILD_TIMEOUT", default_value = "60m")]
         timeout: String,
     },
-    /// Serve read-only web pages about the store and the runs. Prints the URL, and then serves
-    /// without end.
+    /// Serve web pages about the store and the runs, with forms that answer decisions, and add,
+    /// edit, finish, and drop tasks, as the owner. Prints the URL, and then serves without end.
     #[command(
-        after_help = "The UI removes the token of the agent from the text that it shows, so it needs the token, as the tick does: in FAB_OAUTH_TOKEN, or in the line FAB_OAUTH_TOKEN= of ~/.config/fab/env. To reach the UI from another host, use an SSH tunnel: ssh -L 7070:127.0.0.1:7070 <host>."
+        after_help = "The UI removes the token of the agent from the text that it shows, so it needs the token, as the tick does: in FAB_OAUTH_TOKEN, or in the line FAB_OAUTH_TOKEN= of ~/.config/fab/env. To reach the UI from another host, use an SSH tunnel: ssh -L 7070:127.0.0.1:7070 <host>. To use the forms, log in at /login with the user name owner and the key in the file ui-key in $FAB_HOME, which the UI makes."
     )]
     Ui {
         /// The address to listen on. It must be a loopback address.
@@ -297,9 +297,9 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let path = cli.store.map_or_else(default_store, Ok)?;
     if let Command::Ui { addr, .. } = cli.command {
-        // The UI only reads, so it does not make the store. It starts when the store has another
-        // version, and each page names the fix, because a new build can start before the tick
-        // brings the store to its version.
+        // The UI does not make the store. It starts when the store has another version, and each
+        // page names the fix, because a new build can start before the tick brings the store to
+        // its version.
         anyhow::ensure!(
             path.is_file(),
             "the store {} does not exist: `fab tick` makes it",
@@ -308,8 +308,15 @@ fn run(cli: Cli) -> Result<()> {
         let home = layout::default_home().context("set FAB_HOME or HOME")?;
         let ui = fab::ui::Ui {
             store: path,
-            layout: Layout { home },
+            layout: Layout { home: home.clone() },
             token: token()?,
+            secret: fab::ui::secret()?,
+            // A read-only fab has no owner, so the UI refuses each post.
+            key: if cli.read_only {
+                String::new()
+            } else {
+                fab::ui::key(&home)?
+            },
         };
         let mut binary = fab::ui::Binary::current()?;
         return fab::ui::serve(

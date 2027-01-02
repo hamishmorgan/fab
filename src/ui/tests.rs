@@ -4,6 +4,12 @@ use super::*;
 use crate::{decision, routine, session, task};
 
 const TOKEN: &str = "TOKEN-VALUE";
+const SECRET: &str = "SECRET-VALUE";
+const KEY: &str = "the-owner-knows-it";
+/// The header `Authorization` of the owner, with the key [`KEY`].
+fn auth() -> String {
+    login::basic(KEY)
+}
 
 /// A fab home with a store, and the UI that reads it.
 struct Fixture {
@@ -22,6 +28,8 @@ fn fixture() -> Fixture {
             home: home.path().to_path_buf(),
         },
         token: TOKEN.into(),
+        secret: SECRET.into(),
+        key: KEY.into(),
     };
     Fixture {
         _home: home,
@@ -31,9 +39,18 @@ fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    /// The body of a page that the UI answers with 200.
+    /// The body of a page that the UI answers with 200 to a request with no credential.
     fn page(&self, url: &str) -> String {
-        let response = self.ui.get(url);
+        self.page_as(url, None)
+    }
+
+    /// The body of a page that the UI answers with 200 to the owner.
+    fn owner_page(&self, url: &str) -> String {
+        self.page_as(url, Some(auth().as_str()))
+    }
+
+    fn page_as(&self, url: &str, auth: Option<&str>) -> String {
+        let response = self.ui.get(url, auth);
         assert_eq!(response.status, 200, "{url}: {}", response.body);
         response.body
     }
@@ -65,7 +82,7 @@ fn at(page: &str, needle: &str) -> usize {
 #[test]
 fn a_path_with_no_page_is_not_found() {
     let fixture = fixture();
-    assert_eq!(fixture.ui.get("/nothing").status, 404);
+    assert_eq!(fixture.ui.get("/nothing", None).status, 404);
 }
 
 #[test]
@@ -189,8 +206,8 @@ fn a_dropped_task_shows_its_state_and_is_not_an_open_task() {
 #[test]
 fn a_task_that_does_not_exist_is_not_found() {
     let f = fixture();
-    assert_eq!(f.ui.get("/tasks/9").status, 404);
-    assert_eq!(f.ui.get("/tasks/x").status, 404);
+    assert_eq!(f.ui.get("/tasks/9", None).status, 404);
+    assert_eq!(f.ui.get("/tasks/x", None).status, 404);
 }
 
 impl Fixture {
@@ -261,8 +278,8 @@ fn the_page_of_a_routine_has_its_body_trigger_tasks_and_events() {
 #[test]
 fn a_routine_that_does_not_exist_is_not_found() {
     let f = fixture();
-    assert_eq!(f.ui.get("/routines/9").status, 404);
-    assert_eq!(f.ui.get("/routines/x").status, 404);
+    assert_eq!(f.ui.get("/routines/9", None).status, 404);
+    assert_eq!(f.ui.get("/routines/x", None).status, 404);
 }
 
 #[test]
@@ -394,7 +411,7 @@ fn the_page_of_a_run_has_its_times_usage_report_prompt_and_transcript() {
 fn the_raw_transcript_of_a_run_is_plain_text() {
     let mut f = fixture();
     let (_, run) = f.ended_run("", TRANSCRIPT, "");
-    let response = f.ui.get(&format!("/runs/{run}/transcript.jsonl"));
+    let response = f.ui.get(&format!("/runs/{run}/transcript.jsonl"), None);
     assert_eq!(response.status, 200);
     assert!(response.content_type.starts_with("text/plain"));
     assert_eq!(response.body, TRANSCRIPT);
@@ -403,8 +420,8 @@ fn the_raw_transcript_of_a_run_is_plain_text() {
 #[test]
 fn a_run_that_does_not_exist_is_not_found() {
     let f = fixture();
-    assert_eq!(f.ui.get("/runs/9").status, 404);
-    assert_eq!(f.ui.get("/runs/9/transcript.jsonl").status, 404);
+    assert_eq!(f.ui.get("/runs/9", None).status, 404);
+    assert_eq!(f.ui.get("/runs/9/transcript.jsonl", None).status, 404);
 }
 
 /// The HTML pages, and the raw transcript, of a store where each text has `text`.
@@ -434,9 +451,13 @@ fn all_pages(text: &str) -> (Vec<String>, Response) {
         "/merged",
     ]
     .iter()
-    .map(|url| f.page(url))
+    // The owner sees the most: the pages and their forms.
+    .map(|url| f.owner_page(url))
     .collect();
-    (pages, f.ui.get(&format!("/runs/{run}/transcript.jsonl")))
+    (
+        pages,
+        f.ui.get(&format!("/runs/{run}/transcript.jsonl"), None),
+    )
 }
 
 #[test]
@@ -492,6 +513,7 @@ fn a_task_that_waits_shows_as_waiting_with_links_to_what_it_waits_for() {
 }
 
 mod decisions;
+mod forms;
 mod merged;
 mod objectives;
 mod tasks;
