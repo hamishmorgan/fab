@@ -102,6 +102,9 @@ pub struct Output {
     /// gives it.
     #[serde(default)]
     pub resets_at: Option<u64>,
+    /// The newest state of each usage limit of the subscription that the run read.
+    #[serde(default)]
+    pub limits: Vec<crate::limits::Limit>,
 }
 
 /// A task that a builder adds.
@@ -232,7 +235,15 @@ fn failed(store: &mut Store, task: i64, run: Option<&Run>, err: &anyhow::Error) 
         // of the next run too.
         if let Some(run) = run {
             let report = format!("The tick could not take the output of the run: {error}");
-            session::end_run(store, ACTOR, run, None, &serde_json::Value::Null, &report)?;
+            session::end_run(
+                store,
+                ACTOR,
+                run,
+                None,
+                &serde_json::Value::Null,
+                &[],
+                &report,
+            )?;
         }
         let question = format!(
             "The tick fails for task {task} each time, with this error:\n\n{error}\n\nHow does the builder continue?"
@@ -777,6 +788,7 @@ fn begin(
             &run,
             None,
             &serde_json::Value::Null,
+            &[],
             &format!("The run did not start: {err:#}"),
         )?;
         return Err(err);
@@ -799,7 +811,15 @@ fn finish(
     let task = task::show(store, id)?.task;
     if task.state != "open" {
         // The owner dropped the task while its builder ran: keep only the record of the run.
-        return session::end_run(store, ACTOR, run, exit, &output.usage, &output.report);
+        return session::end_run(
+            store,
+            ACTOR,
+            run,
+            exit,
+            &output.usage,
+            &output.limits,
+            &output.report,
+        );
     }
     let Some(exit) = exit else {
         return lost(store, run, &output);
@@ -851,7 +871,15 @@ fn finish(
         }
         (_, pr) => pr.is_some(),
     };
-    session::end_run(store, ACTOR, run, Some(exit), &output.usage, &output.report)?;
+    session::end_run(
+        store,
+        ACTOR,
+        run,
+        Some(exit),
+        &output.usage,
+        &output.limits,
+        &output.report,
+    )?;
     let actor = format!("builder/task-{id}");
     // A resumed builder can write the tasks of its earlier runs again, so an open subtask with
     // the same title is not added again.
@@ -940,7 +968,15 @@ fn finish(
 /// next run.
 fn lost(store: &mut Store, run: &Run, output: &Output) -> Result<()> {
     let id = run.task;
-    session::end_run(store, ACTOR, run, None, &output.usage, &output.report)?;
+    session::end_run(
+        store,
+        ACTOR,
+        run,
+        None,
+        &output.usage,
+        &output.limits,
+        &output.report,
+    )?;
     if resumes_lost(store, run)? {
         let question = format!(
             "Run {} of task {id} was lost, as the run before it was: it ended with no exit status, for example because something outside the fab stopped it. Its report:\n\n{}\n\nHow does the builder continue?",

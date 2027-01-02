@@ -1,5 +1,6 @@
 //! Sessions: the agent session that builds a task, its pull request, and its runs.
 
+use crate::limits::Limit;
 use crate::{Store, event, task};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Row, params};
@@ -142,13 +143,15 @@ pub fn start_run(store: &mut Store, actor: &str, task: i64, reason: &str) -> Res
 }
 
 /// Records the end of a run, with the exit status of the agent, or none if the host lost it, the
-/// usage of the run, which gives its cost, and the report of the builder.
+/// usage of the run, which gives its cost, the newest state of each usage limit of the subscription
+/// that the run read, and the report of the builder.
 pub fn end_run(
     store: &mut Store,
     actor: &str,
     run: &Run,
     exit: Option<i64>,
     usage: &serde_json::Value,
+    limits: &[Limit],
     report: &str,
 ) -> Result<()> {
     store.change(|tx| {
@@ -161,7 +164,7 @@ pub fn end_run(
             actor,
             "run.ended",
             &task::subject(run.task),
-            &json!({"run": run.id, "exit": exit, "usage": usage, "report": report}),
+            &json!({"run": run.id, "exit": exit, "usage": usage, "limits": limits, "report": report}),
         )
     })
 }
