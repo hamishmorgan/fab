@@ -7,10 +7,10 @@
 use crate::decision::{Question, answer_command};
 use crate::gate;
 
-/// Builds a question from what happened, the options, the position of the recommended option, the
-/// reason for it, and `ask`: the one specific question for the owner, which comes after the facts.
-fn build(what: String, options: Vec<String>, recommend: usize, why: &str, ask: String) -> Question {
-    let recommended = options[recommend].clone();
+/// Builds a question from what happened, the options, the reason to recommend the first option,
+/// and `ask`: the one specific question for the owner, which comes after the facts.
+fn build(what: String, options: Vec<String>, why: &str, ask: String) -> Question {
+    let recommended = options[0].clone();
     let label = recommended.split(':').next().unwrap_or_default();
     Question {
         question: format!("{what}\n\n{ask}\n\nRecommended: \"{label}\", because {why}"),
@@ -91,7 +91,6 @@ pub(super) fn failed(d: i64, task: i64, error: &str, ended: Option<i64>) -> Ques
             fix(d),
             drop_task(task, &format!("The tick fails with: {error}")),
         ],
-        0,
         "an error of the tick is not a fault of the work of the task, so the task can go on when the cause is gone.",
         format!("Do you fix the cause, or drop task {task}?"),
     )
@@ -108,8 +107,9 @@ pub(super) fn no_step(
     last: Option<(i64, &str)>,
 ) -> Question {
     let what = if session {
+        let noun = if runs == 1 { "run" } else { "runs" };
         format!(
-            "Its agent session exists, and it has {runs} runs, but none of them left a pull request."
+            "Its agent session exists, and it has {runs} {noun}, but none of them left a pull request."
         )
     } else {
         format!("The tick started its builder {runs} times, and the builder never started.")
@@ -124,7 +124,6 @@ pub(super) fn no_step(
             history(task)
         ),
         vec![fix(d), drop_task(task, "Its builder cannot go on.")],
-        0,
         "the builder can go on when the cause is gone.",
         format!("Do you fix the cause, or drop task {task}?"),
     )
@@ -144,7 +143,6 @@ pub(super) fn closed(d: i64, task: i64, repository: &str, pr: i64) -> Question {
                 answer_command(d)
             ),
         ],
-        0,
         "a pull request usually closes because nobody needs the change.",
         format!("Do you drop task {task}, or keep it with new guidance?"),
     )
@@ -183,7 +181,6 @@ pub(super) fn same_head(
             guide(d),
             drop_task(task, "Its builder cannot fix its pull request."),
         ],
-        0,
         "the report says why the builder stopped, and an answer lets it go on.",
         format!("Do you guide the builder, or drop task {task}?"),
     )
@@ -223,7 +220,6 @@ pub(super) fn owner(
                 ),
                 drop_task(task, reason),
             ],
-            0,
             "the fab makes no drafts, so the draft is likely a mistake.",
             format!("Do you mark the pull request ready, or drop task {task}?"),
         ),
@@ -239,7 +235,6 @@ pub(super) fn owner(
                     capital(what)
                 ),
                 vec![rerun(what), drop_task(task, reason)],
-                0,
                 "a run of the workflow that gives no result is usually stuck on GitHub, and a new run ends it.",
                 format!("Do you run {what} again, or drop task {task}?"),
             )
@@ -249,7 +244,6 @@ pub(super) fn owner(
                 "The review of {at} ended with an error. The tick ran the review again after 30 minutes, and it ended with an error again, or gave no result for an hour. See it with {checks}."
             ),
             vec![rerun("the review"), drop_task(task, reason)],
-            0,
             "an error of the review says nothing about the change.",
             format!("Do you run the review again, or drop task {task}?"),
         ),
@@ -264,14 +258,12 @@ pub(super) fn owner(
                 ),
                 drop_task(task, reason),
             ],
-            0,
             "a new commit on top of the default branch ends the disagreement of GitHub.",
             format!("Do you let the builder rebase, or drop task {task}?"),
         ),
         _ => build(
             format!("The tick cannot merge {at}. The reason: {why}."),
             vec![guide(d), drop_task(task, reason)],
-            0,
             "an answer lets the builder go on.",
             format!("Do you guide the builder, or drop task {task}?"),
         ),
@@ -299,7 +291,6 @@ pub(super) fn approval(task: i64, repository: &str, pr: i64, head: &str) -> Ques
             ),
             drop_task(task, "The owner does not approve its protected change."),
         ],
-        0,
         "only a review on GitHub by FAB_OWNER approves a protected change.",
         format!("Do you give the fab a GitHub account of its own, or drop task {task}?"),
     )
@@ -321,7 +312,6 @@ pub(super) fn unmet(d: i64, task: i64, objective: i64, reasons: &str) -> Questio
                 "Retire the objective: run `fab objective retire {objective}`. The retire also drops task {task}."
             ),
         ],
-        0,
         "the assessor knows what it found, and an answer lets it add the tasks.",
         format!("Do you guide the assessor, or retire objective {objective}?"),
     )
@@ -353,7 +343,6 @@ pub(super) fn split(d: i64, task: i64, added: &[i64], report: &str) -> Question 
                 answer_command(d)
             ),
         ],
-        0,
         "the builder says that the new tasks do the work of the task.",
         format!(
             "Do the new tasks replace task {task}, so that you drop it, or does it keep work of its own?"
@@ -379,7 +368,6 @@ pub(super) fn lost(
             block(report)
         ),
         vec![fix(d), drop_task(task, "Its runs are lost each time.")],
-        0,
         "the cause is outside the work of the task.",
         format!("Do you fix the cause, or drop task {task}?"),
     )
@@ -404,7 +392,6 @@ pub(super) fn no_commits(
             block(report)
         ),
         vec![guide(d), drop_task(task, "Its builder makes no change.")],
-        0,
         "the report says why the builder stopped, and an answer lets it go on.",
         format!("Do you guide the builder, or drop task {task}?"),
     )
@@ -423,7 +410,6 @@ pub(super) fn refused(d: i64, task: i64, run: i64, reason: &str) -> Question {
             guide(d),
             drop_task(task, &format!("Its builder cannot fix: {reason}")),
         ],
-        0,
         "the builder can fix the cause with more guidance.",
         format!("Do you guide the builder, or drop task {task}?"),
     )
@@ -457,7 +443,6 @@ pub(super) fn no_change(
                 answer_command(d)
             ),
         ],
-        0,
         "the builder gives evidence that the work already happened, and only you drop a task. Check the evidence first.",
         format!("Do you drop task {task}, or keep it with the change that it still needs?"),
     )
