@@ -113,6 +113,9 @@ echo $status > "$RUN/exit"
 "#;
 
 impl Runner for Sandbox {
+    fn files(&self, run: &Run) -> PathBuf {
+        self.layout.run(run.task, run.id)
+    }
     fn new_session(&self) -> Result<String> {
         Ok(std::fs::read_to_string("/proc/sys/kernel/random/uuid")?
             .trim()

@@ -130,6 +130,8 @@ struct FakeRunner {
     fail_start: std::cell::Cell<bool>,
     /// Each start fails.
     break_start: std::cell::Cell<bool>,
+    /// The home of the fab, where the files of each run are.
+    home: RefCell<std::path::PathBuf>,
 }
 
 impl Runner for FakeRunner {
@@ -166,6 +168,10 @@ impl Runner for FakeRunner {
     }
     fn has_session(&self, task: i64, _agent_session: &str) -> bool {
         self.started.borrow().iter().any(|s| s.task == task)
+    }
+    fn files(&self, run: &Run) -> std::path::PathBuf {
+        let home = self.home.borrow().clone();
+        crate::layout::Layout { home }.run(run.task, run.id)
     }
     fn new_session(&self) -> Result<String> {
         Ok("agent-session".into())

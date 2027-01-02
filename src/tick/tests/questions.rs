@@ -22,6 +22,12 @@ pub(super) fn question(fab: &Fab) -> decision::Decision {
         );
     }
     assert!(d.question.contains("Recommended: "), "{}", d.question);
+    let ask = d.question.split("Recommended: ").next().unwrap();
+    assert!(
+        ask.trim_end().ends_with('?'),
+        "no specific question: {}",
+        d.question
+    );
     assert!(d.options.len() >= 2, "{:?}", d.options);
     for option in &d.options {
         assert!(
@@ -176,6 +182,7 @@ fn a_split_task_asks_in_plain_words() {
 fn a_second_lost_run_asks_in_plain_words() {
     let mut fab = Fab::new();
     let task = fab.add("One");
+    *fab.runner.home.borrow_mut() = "/custom/home".into();
     fab.tick();
     fab.lose(task, Output::default());
     fab.tick();
@@ -184,6 +191,12 @@ fn a_second_lost_run_asks_in_plain_words() {
     let d = question(&fab);
     assert!(d.question.contains("Runs 1 and 2"), "{}", d.question);
     assert!(d.question.contains("journalctl --user -u fab"));
+    assert!(
+        d.question.contains("`/custom/home/tasks/1/runs/2`"),
+        "the files of the run in the home of the fab: {}",
+        d.question
+    );
+    assert!(!d.question.contains("~/.local/share/fab"));
     assert!(answers(&d));
 }
 

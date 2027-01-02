@@ -187,6 +187,8 @@ pub trait Runner {
     fn state(&self, run: &Run) -> Result<RunState>;
     /// A new id for an agent session.
     fn new_session(&self) -> Result<String>;
+    /// The directory of the files of a run: its prompt, its transcript, and its output.
+    fn files(&self, run: &Run) -> std::path::PathBuf;
 }
 
 /// The settings of the tick.
@@ -214,7 +216,7 @@ pub fn tick(
     for run in session::open_runs(store)? {
         let result = match runner.state(&run) {
             Ok(RunState::Ended(exit, output)) => {
-                finish(store, forges, &run, exit, *output, settings.now)
+                finish(store, forges, runner, &run, exit, *output, settings.now)
             }
             Ok(RunState::Running) => Ok(()),
             Err(err) => Err(err),
@@ -985,6 +987,7 @@ fn begin(
 fn finish(
     store: &mut Store,
     forges: &dyn Forges,
+    runner: &dyn Runner,
     run: &Run,
     exit: Option<i64>,
     output: Output,
@@ -1006,7 +1009,7 @@ fn finish(
         );
     }
     let Some(exit) = exit else {
-        return lost(store, run, &output);
+        return lost(store, runner, run, &output);
     };
     // Before any change, so that the tick refuses a run whose tasks it cannot add, and resumes
     // the builder with the reason.
@@ -1184,7 +1187,7 @@ fn finish(
 /// commits, so the tick cannot tell a whole output from a part. So the tick takes nothing of it,
 /// and pushes nothing. The commits stay in the clone of the task, and are in the bundle of the
 /// next run.
-fn lost(store: &mut Store, run: &Run, output: &Output) -> Result<()> {
+fn lost(store: &mut Store, runner: &dyn Runner, run: &Run, output: &Output) -> Result<()> {
     let id = run.task;
     session::end_run(
         store,
@@ -1203,7 +1206,8 @@ fn lost(store: &mut Store, run: &Run, output: &Output) -> Result<()> {
             .map(|r| r.id)
             .find(|&r| r < run.id)
             .unwrap_or(run.id);
-        let question = |d| questions::lost(d, id, before, run.id, &output.report);
+        let files = runner.files(run);
+        let question = |d| questions::lost(d, id, before, run.id, &files, &output.report);
         return decision::ask_with(store, ACTOR, id, question).map(|_| ());
     }
     record(
