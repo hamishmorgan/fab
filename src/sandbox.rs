@@ -374,7 +374,16 @@ fn launcher(run: &Run, manager: Option<&UserManager>, unique: &str) -> Command {
         command.env("DBUS_SESSION_BUS_ADDRESS", bus);
     }
     command
-        .args(["--user", "--scope", "--quiet", "--collect", "--unit"])
+        // systemd-run expands $ in the command of a scope by default, which would empty each
+        // variable of the script of the run.
+        .args([
+            "--user",
+            "--scope",
+            "--expand-environment=no",
+            "--quiet",
+            "--collect",
+            "--unit",
+        ])
         .arg(format!("fab-run-{}-{}-{unique}", run.task, run.id))
         .args(["--", "env", "-u", "XDG_RUNTIME_DIR", "-u"])
         .arg("DBUS_SESSION_BUS_ADDRESS")
@@ -850,6 +859,7 @@ mod tests {
                 "/bin/systemd-run",
                 "--user",
                 "--scope",
+                "--expand-environment=no",
                 "--quiet",
                 "--collect",
                 "--unit",
