@@ -8,9 +8,11 @@
 //! the fab does not use the merge queue of GitHub.
 
 use crate::trust::Level;
+use serde::{Deserialize, Serialize};
 
 /// The result of a check or of the review.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Outcome {
     /// No result exists for the head of the pull request.
     None,

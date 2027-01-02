@@ -1,9 +1,11 @@
 //! The overview: the open decisions, which block work, the running runs, the open tasks as a tree
-//! of parents and subtasks, with what each waiting task waits for, the objectives that are not
-//! retired, the tasks that were done most recently, and the newest events.
+//! of parents and subtasks, with the state on GitHub of the pull request of each and what each
+//! waiting task waits for, the objectives that are not retired, the tasks that were done most
+//! recently, and the newest events.
 
 use super::html::Html;
 use super::{Ui, objective, parts};
+use crate::pr_state;
 use crate::task::{self, Task};
 use crate::{Store, decision, event, session};
 use anyhow::Result;
@@ -63,7 +65,7 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
         .copied()
         .filter(|t| t.parent.is_none_or(|p| !open.iter().any(|o| o.id == p)))
         .collect();
-    tree(&mut html, &open, &roots);
+    tree(&mut html, store, &open, &roots)?;
 
     html.raw("<h2>Objectives</h2>\n");
     objective::table(&mut html, store)?;
@@ -107,14 +109,19 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
 }
 
 /// A list of tasks, each with a list of its subtasks.
-fn tree(html: &mut Html, tasks: &[&Task], level: &[&Task]) {
+fn tree(html: &mut Html, store: &Store, tasks: &[&Task], level: &[&Task]) -> Result<()> {
     if level.is_empty() {
-        return;
+        return Ok(());
     }
     html.raw("<ul>");
     for t in level {
         html.raw("<li>");
         parts::task_link(html, t.id, &t.title);
+        if let Some(state) = pr_state::current(store, t.id)? {
+            html.raw(" (");
+            parts::pr_link(html, store, &t.project, state.pr)?;
+            html.text(&format!(": {})", parts::pr_state(&state)));
+        }
         if t.waiting {
             // `tasks` has only the open tasks, so these are the tasks that block `t`.
             html.raw(" (waits for ");
@@ -135,8 +142,9 @@ fn tree(html: &mut Html, tasks: &[&Task], level: &[&Task]) {
             .copied()
             .filter(|c| c.parent == Some(t.id))
             .collect();
-        tree(html, tasks, &children);
+        tree(html, store, tasks, &children)?;
         html.raw("</li>");
     }
     html.raw("</ul>\n");
+    Ok(())
 }
