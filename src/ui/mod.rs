@@ -22,6 +22,7 @@ mod restart;
 mod routine;
 mod run;
 mod server;
+mod summary;
 mod task;
 mod tasks;
 mod transcript;
