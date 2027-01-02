@@ -1,0 +1,64 @@
+//! Tests of the acceptance of the owner: a merge on the forge while the review of the merged
+//! commit has blocking findings.
+
+use super::*;
+
+impl Fab {
+    /// The data of the events `kind` of `task`, oldest first.
+    fn data(&self, task: i64, kind: &str) -> Vec<serde_json::Value> {
+        let filter = event::Filter {
+            subject: Some(task::subject(task)),
+            kind: Some(kind.into()),
+            ..Default::default()
+        };
+        event::list(&self.store, &filter)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.data)
+            .collect()
+    }
+}
+
+#[test]
+fn a_merge_while_the_review_has_blocking_findings_is_the_acceptance_of_the_owner() {
+    let mut fab = Fab::new();
+    fab.forge.blocking.borrow_mut().insert("h1".into(), 2);
+    let task = fab.with_pr(|pr| {
+        pr.merged = true;
+        pr.open = false;
+        pr.review = Outcome::Failure;
+    });
+    fab.tick();
+    assert_eq!(task::show(&fab.store, task).unwrap().task.state, "done");
+    assert_eq!(fab.data(task, "pr.ended").len(), 1);
+    assert_eq!(
+        fab.data(task, "pr.accepted"),
+        vec![json!({"pr": 101, "head": "h1", "blocking": 2})]
+    );
+    assert!(fab.forge.merged.borrow().is_empty(), "the tick did not merge");
+    let shown = serde_json::to_value(task::show(&fab.store, task).unwrap()).unwrap();
+    assert_eq!(shown["accepted"], json!({"pr": 101, "head": "h1", "blocking": 2}));
+}
+
+#[test]
+fn a_merge_after_a_review_with_no_blocking_findings_is_no_acceptance() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| {
+        pr.merged = true;
+        pr.open = false;
+    });
+    fab.tick();
+    assert!(fab.data(task, "pr.accepted").is_empty());
+    let shown = serde_json::to_value(task::show(&fab.store, task).unwrap()).unwrap();
+    assert_eq!(shown["accepted"], json!(null));
+}
+
+#[test]
+fn the_gate_does_not_merge_a_change_whose_review_has_blocking_findings() {
+    let mut fab = Fab::new();
+    fab.forge.blocking.borrow_mut().insert("h1".into(), 1);
+    fab.with_pr(|pr| pr.review = Outcome::Failure);
+    fab.tick();
+    fab.tick();
+    assert!(fab.forge.merged.borrow().is_empty());
+}

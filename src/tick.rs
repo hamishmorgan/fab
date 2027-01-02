@@ -11,7 +11,7 @@
 use crate::gate::{self, Step};
 use crate::project::{self, Project};
 use crate::session::{self, Field, Run};
-use crate::{Store, decision, event, objective, pr_state, routine, task};
+use crate::{Store, acceptance, decision, event, objective, pr_state, routine, task};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -397,6 +397,13 @@ fn step(
         Step::Merged => {
             task::done(store, ACTOR, id)?;
             record(store, id, "pr.ended", json!({"pr": pr, "head": head}))?;
+            // The gate merges no change whose review failed, so the owner merged it on the
+            // forge with a bypass of the ruleset.
+            if state.review == gate::Outcome::Failure {
+                let blocking = forge.blocking(pr, &head)?;
+                let acceptance = acceptance::Acceptance { pr, head, blocking };
+                acceptance::record(store, ACTOR, id, &acceptance)?;
+            }
         }
         Step::Closed => {
             // Anyone with access to the forge can close a pull request, and only the owner
