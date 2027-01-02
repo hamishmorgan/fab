@@ -35,9 +35,15 @@ fn a_merge_while_the_review_has_blocking_findings_is_the_acceptance_of_the_owner
         fab.data(task, "pr.accepted"),
         vec![json!({"pr": 101, "head": "h1", "blocking": 2})]
     );
-    assert!(fab.forge.merged.borrow().is_empty(), "the tick did not merge");
+    assert!(
+        fab.forge.merged.borrow().is_empty(),
+        "the tick did not merge"
+    );
     let shown = serde_json::to_value(task::show(&fab.store, task).unwrap()).unwrap();
-    assert_eq!(shown["accepted"], json!({"pr": 101, "head": "h1", "blocking": 2}));
+    assert_eq!(
+        shown["accepted"],
+        json!({"pr": 101, "head": "h1", "blocking": 2})
+    );
 }
 
 #[test]
