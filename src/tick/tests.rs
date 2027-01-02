@@ -1507,7 +1507,11 @@ fn an_update_that_stays_not_needed_for_the_same_head_goes_to_the_owner() {
     fab.tick();
     let open = fab.open_decisions();
     assert_eq!(open.len(), 1);
-    assert!(open[0].question.contains("update-branch finds nothing to merge"));
+    assert!(
+        open[0]
+            .question
+            .contains("update-branch finds nothing to merge")
+    );
     assert!(fab.forge.merged.borrow().is_empty());
 }
 
