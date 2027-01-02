@@ -721,8 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn the_level_of_a_change_counts_renames_at_both_paths_and_uses_the_record_of_the_default_branch()
-     {
+    fn the_level_of_a_change_counts_renames_at_both_paths_and_uses_the_record_of_the_branch() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
         git(repo, &["init", "-q", "-b", "trunk"]).unwrap();
