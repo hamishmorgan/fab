@@ -432,9 +432,7 @@ impl Forge for GitHub {
                 let review = self
                     .review_comment(number)?
                     .unwrap_or("The review comment is not available.".to_string());
-                Ok(format!(
-                    "## The review found defects\n\nAn independent review found defects in your pull request. Fix each blocking finding. If you do not agree with a finding, write your reason in the change, where a reader of the code sees it. You can leave findings that do not block, and name them in your report.\n\n{review}"
-                ))
+                Ok(fix_review(&review))
             }
             _ => Ok(format!(
                 "## The change conflicts\n\nYour branch conflicts with the default branch. Run `git fetch origin`, rebase onto origin/{}, and resolve the conflicts so that the change still does what the task asks.",
@@ -442,6 +440,13 @@ impl Forge for GitHub {
             )),
         }
     }
+}
+
+/// The feedback of a fix-review run, with the comment of the review.
+fn fix_review(review: &str) -> String {
+    format!(
+        "## The review found defects\n\nAn independent review found defects in your pull request. Fix each blocking finding, and nothing else. If you do not agree with a finding, write your reason in the change, where a reader of the code sees it. For a finding that does not block and is worth doing, add a task in $FAB_OUT/tasks.json, with \"after\" the id of this task if it changes the code of this change, or name the finding in your report.\n\n{review}"
+    )
 }
 
 /// The path in the API of GitHub that compares the head of a pull request with its base branch.
@@ -615,6 +620,16 @@ mod tests {
         let author = noreply("hamishmorgan-fab", 42);
         assert_eq!(author.name, "hamishmorgan-fab");
         assert_eq!(author.email, "42+hamishmorgan-fab@users.noreply.github.com");
+    }
+
+    #[test]
+    fn a_fix_review_run_fixes_only_the_blocking_findings() {
+        let prompt = fix_review("The findings.");
+        assert!(prompt.contains("Fix each blocking finding, and nothing else."));
+        assert!(prompt.contains("$FAB_OUT/tasks.json"));
+        assert!(prompt.contains("\"after\""));
+        assert!(!prompt.contains("You can leave"));
+        assert!(prompt.ends_with("The findings."));
     }
 
     #[test]
