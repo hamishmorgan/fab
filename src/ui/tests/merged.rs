@@ -47,13 +47,13 @@ fn the_merged_page_lists_the_merged_changes_newest_first_with_their_usage() {
     let old_row = row(&page, old);
     at(
         &old_row,
-        "href=\"https://github.com/an-owner/a-repo/pull/12\"",
+        "href=\"https://github.com/hamishmorgan/fab/pull/12\"",
     );
     at(&old_row, "$0.75, 5 turns, 10 s, 2 runs");
     let new_row = row(&page, new);
     at(
         &new_row,
-        "href=\"https://github.com/an-owner/a-repo/pull/14\"",
+        "href=\"https://github.com/hamishmorgan/fab/pull/14\"",
     );
     at(&new_row, "$0.00, 0 turns, 0 s, 0 runs");
     // The menu of each page links to the merged changes.

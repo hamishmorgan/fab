@@ -126,9 +126,11 @@ enum Command {
         /// The address to listen on. It must be a loopback address.
         #[arg(long, env = "FAB_UI_ADDR", default_value = "127.0.0.1:7070")]
         addr: std::net::SocketAddr,
-        /// The repository on GitHub, as owner/name, for the links to pull requests.
+        /// The repository of the fab on GitHub, as owner/name. The UI does not use it: each link to
+        /// a pull request takes the repository of the project of its task. The UI accepts it, so
+        /// that a UI that runs the new binary with the arguments of an older one still starts.
         #[arg(long, env = "FAB_REPO")]
-        repo: String,
+        _repo: Option<String>,
     },
 }
 
@@ -294,7 +296,7 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     let path = cli.store.map_or_else(default_store, Ok)?;
-    if let Command::Ui { addr, repo } = cli.command {
+    if let Command::Ui { addr, .. } = cli.command {
         // The UI only reads, so it does not make the store. It starts when the store has another
         // version, and each page names the fix, because a new build can start before the tick
         // brings the store to its version.
@@ -308,7 +310,6 @@ fn run(cli: Cli) -> Result<()> {
             store: path,
             layout: Layout { home },
             token: token()?,
-            repo,
         };
         let mut binary = fab::ui::Binary::current()?;
         return fab::ui::serve(
@@ -478,10 +479,8 @@ fn run(cli: Cli) -> Result<()> {
                     fab.repository
                 );
             }
-            let owner = owner.unwrap_or_else(|| {
-                let owner = fab.repository.split('/').next().unwrap_or_default();
-                owner.to_string()
-            });
+            let owner = owner
+                .unwrap_or_else(|| fab.repository.split('/').next().unwrap_or_default().into());
             // The forge of the fab is always up to date: its mirror gives the charter of the fab to
             // the builders of the other projects.
             let forge = GitHub::new(&fab, &owner, &layout)?;

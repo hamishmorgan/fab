@@ -35,8 +35,6 @@ pub struct Ui {
     pub layout: Layout,
     /// The token of the agent, which no page shows.
     pub token: String,
-    /// The repository on GitHub, as owner/name, for the links to pull requests.
-    pub repo: String,
 }
 
 /// The answer to a request.

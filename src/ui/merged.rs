@@ -47,15 +47,14 @@ pub fn page(ui: &Ui, store: &Store) -> Result<String> {
             .strip_prefix("task/")
             .and_then(|id| id.parse().ok());
         let Some(id) = id else { continue };
-        let title = tasks
-            .iter()
-            .find(|t| t.id == id)
-            .map_or("", |t| t.title.as_str());
+        let Some(t) = tasks.iter().find(|t| t.id == id) else {
+            continue;
+        };
         html.raw("<tr><td>");
-        parts::task_link(&mut html, id, title);
+        parts::task_link(&mut html, id, &t.title);
         html.raw("</td><td>");
         if let Some(pr) = merge.data["pr"].as_i64() {
-            parts::pr_link(&mut html, &ui.repo, pr);
+            parts::pr_link(&mut html, store, &t.project, pr)?;
         }
         html.raw("</td><td>")
             .text(&merge.at)

@@ -67,7 +67,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
                 .text(&s.agent_session)
                 .raw("</td></tr><tr><th>Pull request</th><td>");
             match s.pr {
-                Some(pr) => parts::pr_link(&mut html, &ui.repo, pr),
+                Some(pr) => parts::pr_link(&mut html, store, &t.project, pr)?,
                 None => {
                     html.raw("None");
                 }
