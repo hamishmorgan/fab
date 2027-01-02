@@ -101,6 +101,37 @@ pub fn answer(store: &mut Store, actor: &str, id: i64, answer: &str) -> Result<D
     })
 }
 
+/// Closes the open decisions of a task that the owner drops, in the transaction of the drop: the
+/// answer says why, and goes to no builder. Records the event `decision.closed` for each.
+pub(crate) fn close_for_dropped_in(
+    tx: &rusqlite::Transaction,
+    actor: &str,
+    task: i64,
+    reason: &str,
+) -> Result<()> {
+    let why = format!("Closed: task {task} was dropped: {reason}");
+    let open: Vec<i64> = tx
+        .prepare("SELECT id FROM decisions WHERE task = ?1 AND answer IS NULL ORDER BY id")?
+        .query_map([task], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in open {
+        tx.execute(
+            "UPDATE decisions SET answer = ?2,
+               answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+               delivered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+            params![id, why],
+        )?;
+        event::record(
+            tx,
+            actor,
+            "decision.closed",
+            &subject(id),
+            &json!({"reason": why}),
+        )?;
+    }
+    Ok(())
+}
+
 /// Records that the tick gave the answer of a decision to the builder.
 pub(crate) fn deliver(store: &mut Store, actor: &str, id: i64) -> Result<()> {
     store.change(|tx| {
@@ -247,5 +278,45 @@ mod tests {
         assert_eq!(get(&store, d.id).unwrap().unwrap().answer, None);
         let answered = answer(&mut store, owner::OWNER, d.id, "Because.").unwrap();
         assert_eq!(answered.answer.as_deref(), Some("Because."));
+    }
+
+    #[test]
+    fn a_drop_of_a_task_closes_its_open_decisions_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("store.db")).unwrap();
+        let t = task::add(&mut store, "tester", "One", "", None, &[]).unwrap();
+        let other = task::add(&mut store, "tester", "Two", "", None, &[]).unwrap();
+        let q = Question {
+            question: "Why?".into(),
+            options: vec![],
+            recommendation: None,
+        };
+        let answered = ask(&mut store, "tester", t.id, &q).unwrap();
+        answer(&mut store, owner::OWNER, answered.id, "Because.").unwrap();
+        let open = ask(&mut store, "tester", t.id, &q).unwrap();
+        let kept = ask(&mut store, "tester", other.id, &q).unwrap();
+        task::drop(&mut store, owner::OWNER, t.id, "Main has the fix.").unwrap();
+
+        let closed = get(&store, open.id).unwrap().unwrap();
+        let why = "Closed: task 1 was dropped: Main has the fix.";
+        assert_eq!(closed.answer.as_deref(), Some(why));
+        assert!(closed.delivered_at.is_some(), "no builder gets the answer");
+        assert_eq!(
+            get(&store, answered.id).unwrap().unwrap().answer.as_deref(),
+            Some("Because.")
+        );
+        assert_eq!(get(&store, kept.id).unwrap().unwrap().answer, None);
+        let events = event::list(
+            &store,
+            &event::Filter {
+                subject: Some(subject(open.id)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.kind, "decision.closed");
+        assert_eq!(last.actor, owner::OWNER);
+        assert_eq!(last.data["reason"], why);
     }
 }
