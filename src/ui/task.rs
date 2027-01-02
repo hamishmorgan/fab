@@ -1,11 +1,11 @@
-//! The page of a task: its body, its routine, its parent and subtasks, the tasks that it waits for
-//! and that wait for it, its decisions, its session, its pull request, its runs, and, while it is
-//! open, the forms that change it.
+//! The page of a task: its role, who added it, its body, its routine, its parent and subtasks, the
+//! tasks that it waits for and that wait for it, its decisions, its session, its pull request, its
+//! runs, and, while it is open, the forms that change it.
 
 use super::html::Html;
 use super::{Ui, forms, parts};
 use crate::{Store, decision, routine, session, task};
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// The page of task `id`, or none if the task does not exist.
 pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<String>> {
@@ -13,6 +13,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
     let Some(t) = tasks.iter().find(|t| t.id == id) else {
         return Ok(None);
     };
+    let origin = task::origin(store, id)?.context("the task does not exist")?;
     let mut html = Html::new(&ui.token);
     html.raw("<p>")
         .text(&format!("State: {}. ", t.state))
@@ -21,7 +22,11 @@ pub fn page(ui: &Ui, store: &Store, id: i64, owner: bool) -> Result<Option<Strin
         } else {
             ""
         })
-        .text(&format!("Added at {}. ", t.created_at))
+        .text(&format!("Role: {}. ", origin.role))
+        .text(&match &origin.actor {
+            Some(actor) => format!("Added by {actor} at {}. ", t.created_at),
+            None => format!("Added at {}. ", t.created_at),
+        })
         .link(&format!("/events?subject=task/{id}"), "Events")
         .raw("</p>\n<div class=\"text\">")
         .text(&t.body)

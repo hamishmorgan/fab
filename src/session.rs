@@ -3,11 +3,12 @@
 use crate::{Store, event, task};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
 use serde_json::json;
 
 /// The agent session that builds a task. Each run starts or resumes it, so the builder keeps its
 /// context from the first run to the merge.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Session {
     pub task: i64,
     /// The id of the agent session, for a resume.
@@ -38,7 +39,7 @@ impl Field {
 }
 
 /// One start or resume of the agent session of a task.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Run {
     pub id: i64,
     pub task: i64,
@@ -176,8 +177,13 @@ pub fn open_runs(store: &Store) -> Result<Vec<Run>> {
 
 /// The runs of a task, oldest first.
 pub fn runs(store: &Store, task: i64) -> Result<Vec<Run>> {
+    list_runs(store, Some(task))
+}
+
+/// The runs of a task, or all runs, oldest first.
+pub fn list_runs(store: &Store, task: Option<i64>) -> Result<Vec<Run>> {
     let mut stmt = store.conn().prepare(&format!(
-        "SELECT {RUN} FROM runs WHERE task = ?1 ORDER BY id"
+        "SELECT {RUN} FROM runs WHERE ?1 IS NULL OR task = ?1 ORDER BY id"
     ))?;
     let rows = stmt.query_map([task], run_from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)

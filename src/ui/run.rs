@@ -4,8 +4,8 @@
 use super::html::Html;
 use super::{Ui, transcript};
 use crate::sandbox::redact;
-use crate::session::{self, Run};
-use crate::{Store, event, task};
+use crate::session;
+use crate::{Store, run as record, task};
 use anyhow::Result;
 use serde_json::Value;
 
@@ -15,14 +15,7 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
         return Ok(None);
     };
     let title = task::show(store, run.task)?.task.title;
-    // The end of the run records its usage and the report.
-    let filter = event::Filter {
-        subject: Some(task::subject(run.task)),
-        ..Default::default()
-    };
-    let ended = event::list(store, &filter)?
-        .into_iter()
-        .find(|e| e.kind == "run.ended" && e.data["run"] == id);
+    let ended = record::ended(store, &run)?;
     let mut html = Html::new(&ui.token);
     html.raw("<table><tr><th>Task</th><td>");
     super::parts::task_link(&mut html, run.task, &title);
@@ -48,14 +41,17 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
             None => "None: the run has not ended.",
         })
         .raw("</div>\n<h2>Prompt</h2>\n<pre>")
-        .text(&file(ui, &run, "prompt.md").unwrap_or("None: the run has no prompt file.".into()))
+        .text(
+            &record::file(&ui.layout, &run, "prompt.md")
+                .unwrap_or("None: the run has no prompt file.".into()),
+        )
         .raw("</pre>\n<h2>Transcript</h2>\n<p>");
     html.link(
         &format!("/runs/{id}/transcript.jsonl"),
         "The raw JSON lines",
     )
     .raw("</p>\n");
-    match file(ui, &run, "transcript.jsonl") {
+    match record::file(&ui.layout, &run, "transcript.jsonl") {
         Some(text) => transcript::render(&mut html, &text),
         None => {
             html.raw("<p>None: the run has no transcript.</p>\n");
@@ -68,15 +64,8 @@ pub fn page(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
 /// not exist.
 pub fn raw_transcript(ui: &Ui, store: &Store, id: i64) -> Result<Option<String>> {
     Ok(session::run(store, id)?
-        .and_then(|run| file(ui, &run, "transcript.jsonl"))
+        .and_then(|run| record::file(&ui.layout, &run, "transcript.jsonl"))
         .map(|text| redact(&text, &ui.token)))
-}
-
-/// A file in the directory of a run, if it exists.
-fn file(ui: &Ui, run: &Run, name: &str) -> Option<String> {
-    let path = ui.layout.run(run.task, run.id).join(name);
-    let bytes = std::fs::read(path).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The usage of a run, as the agent gives it: `cost_usd`, `turns`, and `duration_ms`.
