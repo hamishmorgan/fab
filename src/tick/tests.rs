@@ -301,6 +301,20 @@ impl Fab {
             .count()
     }
 
+    /// The data of the events `kind` of `task`, oldest first.
+    fn data(&self, task: i64, kind: &str) -> Vec<serde_json::Value> {
+        let filter = event::Filter {
+            subject: Some(task::subject(task)),
+            kind: Some(kind.into()),
+            ..Default::default()
+        };
+        event::list(&self.store, &filter)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.data)
+            .collect()
+    }
+
     fn starts(&self) -> usize {
         self.runner.started.borrow().len()
     }
