@@ -438,8 +438,8 @@ fn at_limit(report: &str) -> bool {
 }
 
 /// Ends the pause at the usage limit now, for the owner, who knows that the limit no longer
-/// holds, for example after a change of plan. Records the event `fab.resumed`. A stop at the
-/// limit after it pauses the tick again.
+/// holds, for example after a change of plan. Records the event `fab.resumed`. A later stop at
+/// the usage limit pauses the tick again.
 pub fn resume(store: &mut Store, actor: &str) -> Result<()> {
     store.change(|tx| event::record(tx, actor, "fab.resumed", "fab", &json!({})))
 }
@@ -449,7 +449,6 @@ pub fn resume(store: &mut Store, actor: &str) -> Result<()> {
 /// so a later stop with an earlier end does not end the wait of an earlier stop. The owner ends
 /// the waits of the stops before it with [`resume`].
 fn paused_until(store: &Store) -> Result<u64> {
-    // A stop before the newest resume does not pause the tick.
     let resumed = event::Filter {
         kind: Some("fab.resumed".to_string()),
         limit: Some(1),

@@ -50,8 +50,7 @@ impl Command {
                 ObjectiveCommand::List | ObjectiveCommand::Show { .. }
             ),
             Command::Events { .. } | Command::Ui { .. } => false,
-            Command::Tick { .. } => true,
-            Command::Resume => true,
+            Command::Tick { .. } | Command::Resume => true,
         }
     }
 }
@@ -84,7 +83,7 @@ enum Command {
         after: Option<i64>,
     },
     /// End the pause at the usage limit now, for example after a change of plan, so that the next
-    /// tick starts runs. A stop at the limit after it pauses the fab again. Prints the events of
+    /// tick starts runs. A later stop at the usage limit pauses the tick again. Prints the event of
     /// the resume.
     Resume,
     /// Run one tick: end the runs that finished, fire the routines that are due, and take the next
@@ -457,20 +456,11 @@ fn run(cli: Cli) -> Result<()> {
             },
         )?),
         Command::Resume => {
-            let after = event::list(
-                &store,
-                &event::Filter {
-                    limit: Some(1),
-                    ..Default::default()
-                },
-            )?
-            .first()
-            .map(|e| e.id);
             tick::resume(&mut store, actor()?)?;
             print(&event::list(
                 &store,
                 &event::Filter {
-                    after,
+                    limit: Some(1),
                     ..Default::default()
                 },
             )?)
