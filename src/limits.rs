@@ -36,15 +36,22 @@ pub struct Reading {
     pub at: String,
 }
 
-/// The state of each limit in the newest rate limit event of a transcript that gives it, in the
-/// order of the names of the windows.
+/// The state of each limit in the newest rate limit event of a transcript that gives a valid state
+/// of a limit, in the order of the names of the windows.
 pub fn from_transcript(lines: &[Value]) -> Vec<Limit> {
-    let Some(windows) = lines
+    lines
         .iter()
         .filter(|v| v["type"] == "rate_limit_event")
         .rev()
-        .find_map(|v| v["rate_limit_info"]["unifiedWindows"].as_object())
-    else {
+        .map(|v| limits(&v["rate_limit_info"]["unifiedWindows"]))
+        .find(|limits| !limits.is_empty())
+        .unwrap_or_default()
+}
+
+/// The valid states in the windows of one rate limit event, in the order of the names of the
+/// windows.
+fn limits(windows: &Value) -> Vec<Limit> {
+    let Some(windows) = windows.as_object() else {
         return Vec::new();
     };
     let mut limits: Vec<Limit> = windows
@@ -132,6 +139,10 @@ mod tests {
             json!({"type": "assistant"}),
             // An event of an older agent, with no windows, gives nothing.
             json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1}}),
+            // An event with empty windows, or with windows that give no valid state, gives nothing
+            // too.
+            json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {}}}),
+            json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"status": "allowed"}}}}),
             json!({"type": "result", "result": "Done."}),
         ];
         assert_eq!(
