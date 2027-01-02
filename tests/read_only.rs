@@ -96,6 +96,7 @@ fn a_read_only_fab_refuses_each_change_and_says_how_a_builder_adds_work() {
             "--repository",
             "owner/site",
         ],
+        &["resume"],
         &["tick", "--repo", "owner/name"],
     ] {
         let (ok, out, err) = fab(home.path(), true, args);

@@ -710,3 +710,13 @@ fn a_task_is_in_the_fab_unless_it_names_a_project_or_has_a_parent() {
     let err = fab.fails(&["task", "add", "--title", "Five", "--project", "nothing"]);
     assert!(err.contains("project nothing does not exist"), "{err}");
 }
+
+#[test]
+fn resume_records_who_ended_the_pause_at_the_usage_limit() {
+    let fab = Fab::new();
+    let events = fab.ok(&["resume"]);
+    assert_eq!(events.as_array().unwrap().len(), 1);
+    assert_eq!(events[0]["kind"], "fab.resumed");
+    assert_eq!(events[0]["actor"], "tester");
+    assert_eq!(fab.ok(&["events"]).as_array().unwrap().len(), 1);
+}
