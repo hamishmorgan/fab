@@ -53,15 +53,14 @@ pub(crate) fn notify(
 }
 
 /// Asks a question that `make` writes from the id of the new decision, so that the question can
-/// give the exact command that answers it. A notice holds no task, as [`notify`] says.
+/// give the exact command that answers it.
 pub(crate) fn ask_with(
     store: &mut Store,
     actor: &str,
     task: i64,
-    notice: bool,
     make: impl FnOnce(i64) -> Question,
 ) -> Result<Decision> {
-    insert(store, actor, task, notice, make)
+    insert(store, actor, task, false, make)
 }
 
 /// The command that answers decision `id`.
@@ -201,7 +200,8 @@ pub struct Details {
     pub decision: Decision,
     /// The actor of the event `decision.asked`.
     pub asked_by: Option<String>,
-    /// The actor of the event `decision.answered`, or none while the decision is open.
+    /// The actor of the event `decision.answered`, or of `decision.closed` for a decision that a
+    /// drop of its task closed, or none while the decision is open.
     pub answered_by: Option<String>,
     /// The newest run of the task that started before the decision, or none if no run did.
     pub run: Option<i64>,
@@ -236,7 +236,9 @@ pub fn show(store: &Store, id: i64) -> Result<Details> {
     };
     Ok(Details {
         asked_by: asked.map(|e| e.actor.clone()),
-        answered_by: event("decision.answered").map(|e| e.actor.clone()),
+        answered_by: event("decision.answered")
+            .or_else(|| event("decision.closed"))
+            .map(|e| e.actor.clone()),
         run,
         decision,
     })
@@ -339,5 +341,9 @@ mod tests {
         assert_eq!(last.kind, "decision.closed");
         assert_eq!(last.actor, owner::OWNER);
         assert_eq!(last.data["reason"], why);
+        assert_eq!(
+            show(&store, open.id).unwrap().answered_by.as_deref(),
+            Some(owner::OWNER)
+        );
     }
 }
