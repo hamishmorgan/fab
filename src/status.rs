@@ -1,12 +1,12 @@
-//! The status of the fab: whether the loop runs the tick, whether the last tick failed, and whether
-//! the tick starts no runs because of the usage limit. The command `fab` writes the end of each
-//! tick to the file [`Layout::last_tick`], which each tick replaces. The file is outside the store,
-//! so a tick that does nothing changes no record and adds no event. The status only reads, so a
-//! read-only fab gives it too. It does not say whether a run or a task goes well: their events say
-//! that.
+//! The status of the fab: whether the loop runs the tick, whether the last tick failed, whether
+//! the tick starts no runs because of the usage limit, and the newest state of each usage limit.
+//! The command `fab` writes the end of each tick to the file [`Layout::last_tick`], which each tick
+//! replaces. The file is outside the store, so a tick that does nothing changes no record and adds
+//! no event. The status only reads, so a read-only fab gives it too. It does not say whether a run
+//! or a task goes well: their events say that.
 
 use crate::layout::Layout;
-use crate::{Store, tick};
+use crate::{Store, limits, tick};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,8 @@ pub struct Status {
     /// The time until which the tick starts no runs because of the usage limit, if that time is
     /// later than the time of the status.
     pub limited_until: Option<String>,
+    /// The newest state of each usage limit of the subscription, as [`limits::newest`] gives it.
+    pub limits: Vec<limits::Reading>,
 }
 
 /// The end of the last tick.
@@ -93,6 +95,7 @@ pub fn get(store: &Store, layout: &Layout, now: u64) -> Result<Status> {
         tick,
         stale,
         limited_until,
+        limits: limits::newest(store)?,
     })
 }
 
