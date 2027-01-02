@@ -410,7 +410,11 @@ fn step(
         Step::Wait(_) | Step::RerunReview => {}
         Step::FixChecks | Step::FixReview | Step::FixConflict => {
             if session.fed_head.as_deref() == Some(head.as_str()) {
-                if session.asked_head.as_deref() != Some(head.as_str()) {
+                // For a short time after a push, the forge can give the head from before it. The
+                // next tick reads the head again.
+                if !pushed_since_fed(store, id, pr, &head)?
+                    && session.asked_head.as_deref() != Some(head.as_str())
+                {
                     let question = format!(
                         "The builder of pull request #{pr} got feedback ({step:?}) and made no new commit. How does the builder continue?"
                     );
@@ -961,6 +965,21 @@ fn check_waits(store: &Store, file: &str, tasks: &[NewTask]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether the tick pushed to the pull request `pr` of a task a head other than `fed`, after the
+/// builder got feedback about `fed`: then a forge that gives `fed` gives a stale head.
+fn pushed_since_fed(store: &Store, task: i64, pr: i64, fed: &str) -> Result<bool> {
+    let filter = event::Filter {
+        subject: Some(task::subject(task)),
+        ..Default::default()
+    };
+    let events = event::list(store, &filter)?;
+    let newest = events.iter().rfind(|e| {
+        (e.kind == "session.set" && e.data["field"] == "fed_head")
+            || (e.kind == "pr.pushed" && e.data["pr"] == pr)
+    });
+    Ok(newest.is_some_and(|e| e.kind == "pr.pushed" && e.data["head"] != fed))
 }
 
 /// The newest head of a task that the tick reported on its pull request.

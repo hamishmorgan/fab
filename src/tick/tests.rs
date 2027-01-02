@@ -588,6 +588,33 @@ fn a_new_commit_gets_new_feedback() {
 }
 
 #[test]
+fn a_stale_head_from_the_forge_after_a_push_waits_for_the_next_tick() {
+    let mut fab = Fab::new();
+    let task = fab.with_pr(|pr| pr.review = Outcome::Failure);
+    fab.tick();
+    fab.end(task, Some("h2"), Fab::report("Fixed."));
+    // The tick pushes h2, but the forge still gives h1, which the builder got feedback about.
+    fab.tick();
+    assert_eq!(fab.forge.comments.borrow().len(), 1, "the tick pushed h2");
+    assert!(
+        fab.open_decisions().is_empty(),
+        "the builder made a new commit"
+    );
+    assert_eq!(fab.starts(), 2);
+
+    // When the forge gives h2, the builder gets the feedback about it.
+    fab.forge.prs.borrow_mut().insert(101, {
+        let mut pr = clean("h2");
+        pr.review = Outcome::Failure;
+        pr
+    });
+    fab.tick();
+    assert!(fab.open_decisions().is_empty());
+    assert_eq!(fab.starts(), 3);
+    assert!(fab.last_prompt().contains("FixReview"));
+}
+
+#[test]
 fn a_protected_change_merges_after_the_owner_approves_its_head_on_the_forge() {
     let mut fab = Fab::new();
     fab.with_pr(|pr| pr.level = Level::Protected);
