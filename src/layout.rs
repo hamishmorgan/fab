@@ -30,14 +30,25 @@ impl Layout {
         self.task(task).join("home")
     }
 
+    /// The directory of the runs of a task.
+    pub fn runs(&self, task: i64) -> PathBuf {
+        self.task(task).join("runs")
+    }
+
     /// The directory of one run: the prompt, the transcript, and the output.
     pub fn run(&self, task: i64, run: i64) -> PathBuf {
-        self.task(task).join("runs").join(run.to_string())
+        self.runs(task).join(run.to_string())
     }
 
     /// The output directory of a run, which the builder writes.
     pub fn out(&self, task: i64, run: i64) -> PathBuf {
         self.run(task, run).join("out")
+    }
+
+    /// The view of the fab that the builder of a task reads, which the runner makes again for each
+    /// run: see [`crate::view`].
+    pub fn view(&self, task: i64) -> PathBuf {
+        self.task(task).join("view")
     }
 }
 

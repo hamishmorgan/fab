@@ -279,7 +279,14 @@ fn the_first_prompt_says_what_the_sandbox_hides() {
         "Of the host, only this checkout, your home directory, and $FAB_OUT are writable."
     ));
     assert!(prompt.contains("a builder in the same sandbox can do"));
-    assert!(prompt.contains("Do not read the store, the other tasks, or their runs"));
+    assert!(!prompt.contains("Do not read the store"));
+    assert!(
+        prompt
+            .contains("a read-only copy of the store and of the runs, from the start of your run")
+    );
+    assert!(prompt.contains("Read the store only with the command `fab`, not with SQL"));
+    assert!(prompt.contains("$FAB_HOME/tasks/<task>/runs/<run>"));
+    assert!(prompt.contains("`fab` refuses each change"));
     assert!(!prompt.contains("Never read the transcripts of agent sessions"));
     assert!(prompt.contains("\"after\" (an array of the ids of existing tasks)"));
     assert!(prompt.contains("\"after_entries\" (an array of the positions of earlier entries"));
