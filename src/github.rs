@@ -103,31 +103,6 @@ impl GitHub {
             .to_string())
     }
 
-    /// The body of the newest comment of the review workflow on a pull request, if any.
-    fn review_comment(&self, number: i64) -> Result<Option<String>> {
-        // --slurp gives one array of the pages, so the newest review is the last of all pages.
-        let pages: Value = serde_json::from_str(&self.gh(&[
-            "api",
-            "--paginate",
-            "--slurp",
-            &format!("repos/{}/issues/{number}/comments", self.repo),
-        ])?)?;
-        Ok(pages
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_array)
-            .flatten()
-            .rfind(|c| {
-                c["user"]["login"] == "github-actions[bot]"
-                    && c["body"]
-                        .as_str()
-                        .is_some_and(|b| b.starts_with("<!-- fab-review: "))
-            })
-            .and_then(|c| c["body"].as_str())
-            .map(str::to_string))
-    }
-
     fn view(&self, number: i64, fields: &str) -> Result<Value> {
         let n = number.to_string();
         let out = self.gh(&["pr", "view", &n, "--repo", &self.repo, "--json", fields])?;
@@ -383,10 +358,29 @@ impl Forge for GitHub {
         Ok(())
     }
 
-    fn blocking(&self, number: i64, head: &str) -> Result<Option<u64>> {
-        Ok(self
-            .review_comment(number)?
-            .and_then(|body| blocking_findings(&body, head)))
+    /// The body of the newest comment of the review workflow on a pull request, if any.
+    fn review_comment(&self, number: i64) -> Result<Option<String>> {
+        // --slurp gives one array of the pages, so the newest review is the last of all pages.
+        let pages: Value = serde_json::from_str(&self.gh(&[
+            "api",
+            "--paginate",
+            "--slurp",
+            &format!("repos/{}/issues/{number}/comments", self.repo),
+        ])?)?;
+        Ok(pages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_array)
+            .flatten()
+            .rfind(|c| {
+                c["user"]["login"] == "github-actions[bot]"
+                    && c["body"]
+                        .as_str()
+                        .is_some_and(|b| b.starts_with("<!-- fab-review: "))
+            })
+            .and_then(|c| c["body"].as_str())
+            .map(str::to_string))
     }
 
     fn fetch(&self) -> Result<()> {
@@ -462,26 +456,6 @@ fn run_id(url: &str) -> &str {
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .unwrap_or_default()
-}
-
-/// The number of blocking findings in the comment of the review workflow, if the comment is the
-/// review of the commit `head`. The comment has the heading `## Review of <commit>: <result>`,
-/// with the first 7 characters of the commit, and a line `### <lens>: <n> finding(s), <m>
-/// blocking` for each lens.
-fn blocking_findings(body: &str, head: &str) -> Option<u64> {
-    let commit = head.get(..7)?;
-    let mut lines = body.lines();
-    lines
-        .find(|l| l.starts_with("## Review of "))?
-        .strip_prefix(&format!("## Review of {commit}: "))?;
-    let counts: Vec<u64> = lines
-        .filter(|l| l.starts_with("### "))
-        .filter_map(|l| {
-            let (_, count) = l.strip_suffix(" blocking")?.rsplit_once(" finding(s), ")?;
-            count.parse().ok()
-        })
-        .collect();
-    (!counts.is_empty()).then(|| counts.iter().sum())
 }
 
 /// The result of an update, from the result of `gh api` for `update-branch`.
@@ -646,22 +620,6 @@ mod tests {
             compare("o/r", "release", "abc"),
             "repos/o/r/compare/release...abc"
         );
-    }
-
-    #[test]
-    fn the_review_comment_of_the_head_gives_the_sum_of_its_blocking_findings() {
-        let body = "<!-- fab-review: blocking -->\n## Review of abcdef1: blocking\n\n\
-### charter: 2 finding(s), 1 blocking\n- **Blocking.** `a.rs:3`: x Fix: y\n\
-### loss: 0 finding(s), 0 blocking\n### fewer-words: 3 finding(s), 2 blocking\n";
-        assert_eq!(blocking_findings(body, "abcdef1234"), Some(3));
-        assert_eq!(
-            blocking_findings(body, "1234567890"),
-            None,
-            "the review of another commit"
-        );
-        let unfinished =
-            "<!-- fab-review: error -->\n## Review of abcdef1: error\n\nThe reviewer failed.\n";
-        assert_eq!(blocking_findings(unfinished, "abcdef1234"), None);
     }
 
     #[test]
