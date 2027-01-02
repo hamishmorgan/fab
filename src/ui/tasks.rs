@@ -46,12 +46,18 @@ pub fn page(
     let tasks = task::summaries(store, states, before, PAGE + 1)?;
     let older = tasks.len() > PAGE as usize;
     let page = &tasks[..tasks.len().min(PAGE as usize)];
-    html.raw("<table><tr><th>Task</th><th>State</th><th>Parent</th><th>Added</th><th>Done</th><th>Pull request</th></tr>\n");
+    html.raw("<table><tr><th>Task</th><th>State</th><th>Role</th><th>Added by</th><th>Parent</th><th>Added</th><th>Done</th><th>Pull request</th></tr>\n");
     for s in page {
         let t = &s.task;
         html.raw("<tr><td>");
         parts::task_link(&mut html, t.id, &t.title);
-        html.raw("</td><td>").text(&t.state).raw("</td><td>");
+        html.raw("</td><td>")
+            .text(&t.state)
+            .raw("</td><td>")
+            .text(&s.origin.role)
+            .raw("</td><td>")
+            .text(s.origin.actor.as_deref().unwrap_or_default())
+            .raw("</td><td>");
         if let Some(parent) = t.parent {
             html.link(&format!("/tasks/{parent}"), &format!("Task {parent}"));
         }
