@@ -108,8 +108,9 @@ pub(super) fn no_step(
     last: Option<(i64, &str)>,
 ) -> Question {
     let what = if session {
+        let noun = if runs == 1 { "run" } else { "runs" };
         format!(
-            "Its agent session exists, and it has {runs} runs, but none of them left a pull request."
+            "Its agent session exists, and it has {runs} {noun}, but none of them left a pull request."
         )
     } else {
         format!("The tick started its builder {runs} times, and the builder never started.")
