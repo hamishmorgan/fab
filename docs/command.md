@@ -28,6 +28,3 @@ fab events --subject task/1  # the events, oldest first
 The session of a task gives the agent session, the pull request, the commit that the builder last got feedback about, and the commit that the tick last asked the owner about.
 `fab run show` removes the token of the agent from the prompt and the transcript, as the UI does, so it needs the token, as the tick does.
 A read-only fab needs no token, because the view of a builder has no token.
-
-Beads is an established tool that could replace the store.
-The fab does not use it, because the fab needs one writer that checks each change and records an event in the same transaction.

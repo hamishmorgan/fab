@@ -29,5 +29,3 @@
    The UI shows it on the page of the task, and in the overview for each open task with a pull request, for example "checks passed, review passed, waits for the approval of the owner".
 6. A question of a builder is a decision in the store too.
    Only its task waits for the answer.
-
-GitHub has a merge queue that could replace the merge queue of the tick, but GitHub offers it only for a repository that an organization owns.

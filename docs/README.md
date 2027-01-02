@@ -1,7 +1,5 @@
 # How the fab works
 
-Each file says how one part of the fab works.
-
 - [How it works](how-it-works.md)
 - [Projects](projects.md)
 - [Routines](routines.md)

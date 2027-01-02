@@ -8,7 +8,10 @@ The [charter](charter/README.md) says what good looks like.
 It is the source of trust: only the owner changes it.
 
 Read [`docs/README.md`](docs/README.md) and each file that it lists.
-They say how the fab works, with one subject in each file.
+
+Beads is an established tool that could replace the store.
+The fab does not use it, because the fab needs one writer that checks each change and records an event in the same transaction.
+GitHub has a merge queue that could replace the merge queue of the tick, but GitHub offers it only for a repository that an organization owns.
 
 ## Layout
 
