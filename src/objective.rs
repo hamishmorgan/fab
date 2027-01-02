@@ -1,9 +1,9 @@
 //! Objectives: states that the fab keeps, in prose. The tasks of the routines of an objective
-//! assess it: a builder judges the state of the repository against the statement.
+//! assess it: an assessor judges the state of the repository against the statement.
 //!
-//! Only the owner and overseers add or retire an objective, with the command `fab`. The output of
-//! a builder only records an assessment of the objective that its task assesses, so that a
-//! builder cannot change the standard that it is judged by.
+//! Only the owner and overseers add or retire an objective, with the command `fab`. The tick records
+//! an assessment only from a task with the role `assessor` that is the task of a routine of the
+//! objective, so that no agent can change the standard that it is judged by.
 
 use crate::routine::{self, Routine, Trigger};
 use crate::tick::NewTask;

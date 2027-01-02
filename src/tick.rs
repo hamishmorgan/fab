@@ -62,8 +62,8 @@ pub struct Output {
     /// A question for the owner.
     #[serde(default)]
     pub decision: Option<decision::Question>,
-    /// An assessment of the objective that the task assesses. The tick ignores the assessment of
-    /// a task that assesses no objective.
+    /// An assessment of the objective that the task assesses. The tick ignores the assessment
+    /// unless the task has the role `assessor` and is the task of a routine of the objective.
     #[serde(default)]
     pub assessment: Option<objective::Assessment>,
     /// The run left commits that the default branch does not have.
