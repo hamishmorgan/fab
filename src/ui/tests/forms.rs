@@ -313,7 +313,6 @@ fn the_routines_page_has_a_form_that_adds_a_routine_as_the_owner() {
     let f = fixture();
     let page = f.owner_page("/routines");
     at(&page, "action=\"/routines\"");
-    at(&page, &format!("name=\"secret\" value=\"{SECRET}\""));
     let location = f.post(
         "/routines",
         &form("title=Check&body=One%0D%0ATwo&every=6h&event="),

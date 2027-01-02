@@ -143,7 +143,9 @@ impl Ui {
         }
     }
 
-    /// Takes `action` as the owner, and gives the path of the page of the record that it changed.
+    /// Takes `action` as the owner, and gives the path of the page to show next: the page of the
+    /// record that it changed, or the overview for an added project, which has no page, and for a
+    /// resume.
     fn act(&self, action: &Action, form: &Form) -> Result<String> {
         let mut store = open(self)?;
         let store = &mut store;
