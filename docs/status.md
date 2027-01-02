@@ -10,4 +10,11 @@ From the events, it also gives in `limited_until` the time until which the tick 
 It gives in `limits` the newest state of each [usage limit](limits.md).
 `fab status` only reads, so it works in the sandbox of a builder too, where it shows the state at the start of the run.
 
-The overview of [the UI](ui.md) shows the status first, with a warning for each problem in it.
+`fab status` also gives the summary for the owner.
+In `waits`, it gives these things that wait for the owner, each with its reason, what the owner must do in `action`, and the command or the link that does it: a stale loop, a tick that failed, the pause at the usage limit, each open decision, and each pull request of an open task that waits for the approval of the owner on its newest commit.
+In `happening`, it gives the running runs, the pull requests whose checks or review have no result yet in `checking`, the pull requests that the gate merges in `merging`, the number of open tasks that wait for open tasks in `waiting_tasks`, and in `assessments` the open assessment of each objective, or when its schedule fires next.
+The summary gives the state of each pull request that the tick recorded, and does not read GitHub.
+
+The overview of [the UI](ui.md) shows the summary first, in the sections "Waits for you" and "Happening now", each with "Nothing." when it is empty.
+Under "Waits for you", it links to the open pull requests of the repository of each project on GitHub.
+Then it shows the status, with a warning for each problem in it.

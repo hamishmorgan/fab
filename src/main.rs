@@ -6,7 +6,8 @@ use fab::github::{GitHub, Repositories};
 use fab::layout::{self, Layout};
 use fab::sandbox::Sandbox;
 use fab::{
-    Store, decision, event, objective, project, routine, run, session, status, task, tick, wait,
+    Store, decision, event, objective, project, routine, run, session, status, summary, task, tick,
+    wait,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -95,7 +96,8 @@ enum Command {
     /// Show whether the loop runs the tick: the time of the end of the last tick, its error if it
     /// failed, whether it is older than ten minutes, until when the tick starts no runs because of
     /// the usage limit, and the newest state of each usage limit of the subscription, as the runs
-    /// that ended last read it from the agent.
+    /// that ended last read it from the agent. Also show what waits for the owner, and what happens
+    /// now.
     Status,
     /// End the pause at the usage limit now, for example after a change of plan, so that the next
     /// tick starts runs. A later stop at the usage limit pauses the tick again. Prints the event of
@@ -535,7 +537,9 @@ fn run(cli: Cli) -> Result<()> {
         )?),
         Command::Status => {
             let home = layout::default_home().context("set FAB_HOME or HOME")?;
-            print(&status::get(&store, &Layout { home }, fab::now())?)
+            let status = status::get(&store, &Layout { home }, fab::now())?;
+            let summary = summary::get(&store, Ok(&status))?;
+            print(&StatusReport { status, summary })
         }
         Command::Resume => {
             tick::resume(&mut store, actor()?)?;
@@ -664,4 +668,13 @@ fn token() -> Result<String> {
 fn print(value: &impl Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
+}
+
+/// What `fab status` prints: the status of the fab, and the summary for the owner, in one object.
+#[derive(Serialize)]
+struct StatusReport {
+    #[serde(flatten)]
+    status: status::Status,
+    #[serde(flatten)]
+    summary: summary::Summary,
 }
