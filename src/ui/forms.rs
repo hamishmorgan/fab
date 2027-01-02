@@ -85,17 +85,7 @@ impl Form {
         Some(self.get(name).trim()).filter(|value| !value.is_empty())
     }
 
-    /// The id in the field `name`, or none if it is empty.
-    fn id(&self, name: &str) -> Result<Option<i64>> {
-        self.optional(name)
-            .map(|id| {
-                id.parse()
-                    .with_context(|| format!("{name} is not an id: {id:?}"))
-            })
-            .transpose()
-    }
-
-    /// The whole number in the field `name`, or none if it is empty.
+    /// The whole number in the field `name`, such as an id, or none if it is empty.
     fn number(&self, name: &str) -> Result<Option<i64>> {
         self.optional(name)
             .map(|n| {
@@ -172,7 +162,7 @@ impl Ui {
                 form.optional("project"),
                 form.get("title"),
                 form.get("body"),
-                form.id("parent")?,
+                form.number("parent")?,
                 &form.ids("after")?,
                 form.number("priority")?,
             )?),
