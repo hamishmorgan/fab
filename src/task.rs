@@ -46,20 +46,14 @@ pub enum Role {
     Auditor,
 }
 
-impl Role {
-    /// The name of the role in the store.
-    pub fn name(self) -> &'static str {
-        match self {
+impl std::fmt::Display for Role {
+    /// Writes the name of the role in the store.
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
             Role::Builder => "builder",
             Role::Assessor => "assessor",
             Role::Auditor => "auditor",
-        }
-    }
-}
-
-impl std::fmt::Display for Role {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(self.name())
+        })
     }
 }
 
