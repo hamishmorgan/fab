@@ -18,7 +18,8 @@ It adds the tasks as subtasks of the task of the assessment, except a task whose
 The tasks wait for other tasks with `"after"` and `"after_entries"`, as the entries of `tasks.json` do.
 An assessment that is unmet and gives no tasks goes to the owner as a decision.
 The tick pushes no commits of an assessment, and opens no pull request for it.
-A run of an assessment that made commits is an error: the tick records nothing of the run, and the error goes to the owner when it repeats, as each error of the tick does.
+A run of an assessment that made commits is refused: the tick pushes nothing, records no assessment and no tasks of the run, takes none of the files of the run, and resumes the builder with the reason.
+The tick asks the owner when the next run is refused too, or makes no change, as [how it works](how-it-works.md) says.
 The builder writes a decision for the work that it cannot do in the sandbox.
 
 The tick records an assessment only from the task of a routine of the objective, which the store gives.

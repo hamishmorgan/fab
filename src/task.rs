@@ -241,9 +241,11 @@ fn close(store: &mut Store, actor: &str, id: i64, state: &str, data: &Value) -> 
 }
 
 /// Marks a task as dropped in a transaction. The event keeps the reason. Each drop goes through
-/// here, so only the owner drops a task.
+/// here, so only the owner drops a task. Nobody needs the answers of a dropped task, so the drop
+/// closes its open decisions.
 pub(crate) fn drop_in(tx: &Transaction, actor: &str, id: i64, reason: &str) -> Result<()> {
     owner::check(actor, "drops a task")?;
+    decision::close_for_dropped_in(tx, actor, id, reason)?;
     close_in(tx, actor, id, "dropped", &json!({"reason": reason}))
 }
 

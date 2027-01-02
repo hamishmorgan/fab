@@ -40,6 +40,8 @@ struct FakeForge {
     reviews: RefCell<HashMap<i64, String>>,
     /// The pull requests whose review comment the tick read.
     review_reads: RefCell<Vec<i64>>,
+    /// Each push refuses the commits of the run, as the secret check does for a secret.
+    refuse_push: std::cell::Cell<bool>,
 }
 
 impl Forge for FakeForge {
@@ -55,6 +57,9 @@ impl Forge for FakeForge {
         }))
     }
     fn push(&self, run: &Run, _branch: &str) -> Result<Option<String>> {
+        if self.refuse_push.get() {
+            return Err(refuse("the secret check found a secret"));
+        }
         self.pushed.borrow_mut().push(run.task);
         Ok(self.pushes.borrow().get(&run.task).cloned())
     }
@@ -130,6 +135,8 @@ struct FakeRunner {
     fail_start: std::cell::Cell<bool>,
     /// Each start fails.
     break_start: std::cell::Cell<bool>,
+    /// The home of the fab, where the files of each run are.
+    home: RefCell<std::path::PathBuf>,
 }
 
 impl Runner for FakeRunner {
@@ -166,6 +173,10 @@ impl Runner for FakeRunner {
     }
     fn has_session(&self, task: i64, _agent_session: &str) -> bool {
         self.started.borrow().iter().any(|s| s.task == task)
+    }
+    fn files(&self, run: &Run) -> std::path::PathBuf {
+        let home = self.home.borrow().clone();
+        crate::layout::Layout { home }.run(run.task, run.id)
     }
     fn new_session(&self) -> Result<String> {
         Ok("agent-session".into())
@@ -370,8 +381,10 @@ mod pace;
 mod priority;
 mod projects;
 mod pull_request_states;
+mod questions;
 mod review_findings;
 mod reviews;
 mod runs;
+mod steps;
 mod usage_limits;
 mod waits;

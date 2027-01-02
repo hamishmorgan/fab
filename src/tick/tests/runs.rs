@@ -77,42 +77,59 @@ fn the_commits_of_a_run_open_a_pull_request_with_the_goal() {
 }
 
 #[test]
-fn a_run_without_commits_asks_the_owner_and_resumes_with_the_answer() {
+fn a_run_without_commits_resumes_once_then_asks_the_owner_and_resumes_with_the_answer() {
     let mut fab = Fab::new();
     let task = fab.add("One");
     fab.tick();
+    fab.end(task, None, Fab::report("I stopped."));
+    fab.tick();
+    assert_eq!(fab.starts(), 2, "the tick resumes the builder once");
     fab.end(task, None, Fab::report("I could not."));
     fab.tick();
     let open = fab.open_decisions();
     assert_eq!(open.len(), 1);
     assert!(open[0].question.contains("I could not."));
     fab.tick();
-    assert_eq!(fab.starts(), 1, "a task waits for its decision");
+    assert_eq!(fab.starts(), 2, "a task waits for its decision");
 
     fab.answer_last("Try harder.");
     fab.tick();
-    assert_eq!(fab.starts(), 2);
+    assert_eq!(fab.starts(), 3);
     let started = fab.runner.started.borrow();
-    assert!(started[1].resume);
-    assert!(started[1].prompt.contains("Try harder."));
+    assert!(started[2].resume);
+    assert!(started[2].prompt.contains("Try harder."));
     drop(started);
     fab.tick();
-    assert_eq!(fab.starts(), 2, "an answer is given once");
+    assert_eq!(fab.starts(), 3, "an answer is given once");
 }
 
 #[test]
-fn a_failed_start_goes_to_the_owner() {
+fn a_failed_start_starts_again_and_the_same_failure_twice_goes_to_the_owner() {
     let mut fab = Fab::new();
     fab.add("One");
     fab.runner.fail_start.set(true);
     fab.tick();
     assert_eq!(fab.failures(), 1);
     fab.tick();
+    assert!(fab.open_decisions().is_empty(), "the tick starts again");
+    assert_eq!(fab.starts(), 1);
+    {
+        let started = fab.runner.started.borrow();
+        assert!(!started[0].resume, "the agent session is new");
+        assert!(started[0].prompt.contains("You are the builder"));
+    }
+
+    let mut fab = Fab::new();
+    fab.add("One");
+    fab.runner.break_start.set(true);
+    fab.tick();
+    fab.tick();
     let open = fab.open_decisions();
-    assert_eq!(open.len(), 1, "the task does not wait without a decision");
+    assert_eq!(open.len(), 1, "the same error twice");
+    fab.runner.break_start.set(false);
     fab.answer_last("Try again.");
     fab.tick();
-    assert_eq!(fab.starts(), 1, "the failed start did not start");
+    assert_eq!(fab.starts(), 1);
     let started = fab.runner.started.borrow();
     assert!(!started[0].resume, "the agent session is new");
     assert!(started[0].prompt.contains("You are the builder"));

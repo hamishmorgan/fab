@@ -38,7 +38,7 @@ pub struct Question {
 
 /// Asks a question for a task.
 pub fn ask(store: &mut Store, actor: &str, task: i64, question: &Question) -> Result<Decision> {
-    insert(store, actor, task, question, false)
+    insert(store, actor, task, false, |_| question.clone())
 }
 
 /// Asks the owner about something that the owner does outside the store. The answer of a notice
@@ -49,30 +49,50 @@ pub(crate) fn notify(
     task: i64,
     question: &Question,
 ) -> Result<Decision> {
-    insert(store, actor, task, question, true)
+    insert(store, actor, task, true, |_| question.clone())
+}
+
+/// Asks a question that `make` writes from the id of the new decision, so that the question can
+/// give the exact command that answers it.
+pub(crate) fn ask_with(
+    store: &mut Store,
+    actor: &str,
+    task: i64,
+    make: impl FnOnce(i64) -> Question,
+) -> Result<Decision> {
+    insert(store, actor, task, false, make)
+}
+
+/// The command that answers decision `id`.
+pub(crate) fn answer_command(id: i64) -> String {
+    format!("fab decision answer {id} \"<your answer>\"")
 }
 
 fn insert(
     store: &mut Store,
     actor: &str,
     task: i64,
-    q: &Question,
     notice: bool,
+    make: impl FnOnce(i64) -> Question,
 ) -> Result<Decision> {
     store.change(|tx| {
         task::get_in(tx, task)?;
         tx.execute(
-            "INSERT INTO decisions (task, question, options, recommendation, notice)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO decisions (task, question, options, notice) VALUES (?1, '', '[]', ?2)",
+            params![task, notice],
+        )?;
+        let id = tx.last_insert_rowid();
+        let q = make(id);
+        tx.execute(
+            "UPDATE decisions SET question = ?2, options = ?3, recommendation = ?4 WHERE id = ?1",
             params![
-                task,
+                id,
                 q.question,
                 serde_json::to_string(&q.options)?,
-                q.recommendation,
-                notice
+                q.recommendation
             ],
         )?;
-        let decision = get_in(tx, tx.last_insert_rowid())?;
+        let decision = get_in(tx, id)?;
         event::record(
             tx,
             actor,
@@ -99,6 +119,37 @@ pub fn answer(store: &mut Store, actor: &str, id: i64, answer: &str) -> Result<D
         event::record(tx, actor, "decision.answered", &subject(id), &json!({"answer": answer}))?;
         get_in(tx, id)
     })
+}
+
+/// Closes the open decisions of a task that the owner drops, in the transaction of the drop: the
+/// answer says why, and goes to no builder. Records the event `decision.closed` for each.
+pub(crate) fn close_for_dropped_in(
+    tx: &rusqlite::Transaction,
+    actor: &str,
+    task: i64,
+    reason: &str,
+) -> Result<()> {
+    let why = format!("Closed: task {task} was dropped: {reason}");
+    let open: Vec<i64> = tx
+        .prepare("SELECT id FROM decisions WHERE task = ?1 AND answer IS NULL ORDER BY id")?
+        .query_map([task], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in open {
+        tx.execute(
+            "UPDATE decisions SET answer = ?2,
+               answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+               delivered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+            params![id, why],
+        )?;
+        event::record(
+            tx,
+            actor,
+            "decision.closed",
+            &subject(id),
+            &json!({"reason": why}),
+        )?;
+    }
+    Ok(())
 }
 
 /// Records that the tick gave the answer of a decision to the builder.
@@ -149,7 +200,8 @@ pub struct Details {
     pub decision: Decision,
     /// The actor of the event `decision.asked`.
     pub asked_by: Option<String>,
-    /// The actor of the event `decision.answered`, or none while the decision is open.
+    /// The actor of the event `decision.answered`, or of `decision.closed` for a decision that a
+    /// drop of its task closed, or none while the decision is open.
     pub answered_by: Option<String>,
     /// The newest run of the task that started before the decision, or none if no run did.
     pub run: Option<i64>,
@@ -184,7 +236,9 @@ pub fn show(store: &Store, id: i64) -> Result<Details> {
     };
     Ok(Details {
         asked_by: asked.map(|e| e.actor.clone()),
-        answered_by: event("decision.answered").map(|e| e.actor.clone()),
+        answered_by: event("decision.answered")
+            .or_else(|| event("decision.closed"))
+            .map(|e| e.actor.clone()),
         run,
         decision,
     })
@@ -247,5 +301,49 @@ mod tests {
         assert_eq!(get(&store, d.id).unwrap().unwrap().answer, None);
         let answered = answer(&mut store, owner::OWNER, d.id, "Because.").unwrap();
         assert_eq!(answered.answer.as_deref(), Some("Because."));
+    }
+
+    #[test]
+    fn a_drop_of_a_task_closes_its_open_decisions_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("store.db")).unwrap();
+        let t = task::add(&mut store, "tester", "One", "", None, &[]).unwrap();
+        let other = task::add(&mut store, "tester", "Two", "", None, &[]).unwrap();
+        let q = Question {
+            question: "Why?".into(),
+            options: vec![],
+            recommendation: None,
+        };
+        let answered = ask(&mut store, "tester", t.id, &q).unwrap();
+        answer(&mut store, owner::OWNER, answered.id, "Because.").unwrap();
+        let open = ask(&mut store, "tester", t.id, &q).unwrap();
+        let kept = ask(&mut store, "tester", other.id, &q).unwrap();
+        task::drop(&mut store, owner::OWNER, t.id, "Main has the fix.").unwrap();
+
+        let closed = get(&store, open.id).unwrap().unwrap();
+        let why = "Closed: task 1 was dropped: Main has the fix.";
+        assert_eq!(closed.answer.as_deref(), Some(why));
+        assert!(closed.delivered_at.is_some(), "no builder gets the answer");
+        assert_eq!(
+            get(&store, answered.id).unwrap().unwrap().answer.as_deref(),
+            Some("Because.")
+        );
+        assert_eq!(get(&store, kept.id).unwrap().unwrap().answer, None);
+        let events = event::list(
+            &store,
+            &event::Filter {
+                subject: Some(subject(open.id)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.kind, "decision.closed");
+        assert_eq!(last.actor, owner::OWNER);
+        assert_eq!(last.data["reason"], why);
+        assert_eq!(
+            show(&store, open.id).unwrap().answered_by.as_deref(),
+            Some(owner::OWNER)
+        );
     }
 }

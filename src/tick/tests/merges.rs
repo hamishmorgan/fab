@@ -88,7 +88,7 @@ fn a_closed_pull_request_goes_to_the_owner_and_can_start_again() {
     assert_eq!(open.len(), 1, "only the owner drops the task");
     assert_eq!(
         open[0].recommendation.as_deref(),
-        Some(drop_task(task).as_str())
+        Some(drop_task(task, "Pull request #101 closed without a merge.").as_str())
     );
 
     fab.answer_last("Open it again.");

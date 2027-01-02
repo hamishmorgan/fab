@@ -77,6 +77,6 @@ fn a_builder_that_only_adds_tasks_splits_its_task() {
     assert_eq!(open.len(), 1, "only the owner drops the task");
     assert_eq!(
         open[0].recommendation.as_deref(),
-        Some(drop_task(task).as_str())
+        Some(drop_task(task, "Tasks 2 and 3 do its work.").as_str())
     );
 }
