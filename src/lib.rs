@@ -13,6 +13,7 @@ pub mod objective;
 pub mod owner;
 pub mod project;
 pub mod routine;
+pub mod run;
 pub mod sandbox;
 pub mod session;
 pub mod store;

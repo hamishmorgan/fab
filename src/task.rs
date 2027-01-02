@@ -1,5 +1,6 @@
 //! Tasks: jobs for agents.
 
+use crate::session::{self, Run, Session};
 use crate::{Store, decision, decision::Decision, event, owner, wait};
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
@@ -28,11 +29,15 @@ pub struct Task {
     pub waiting: bool,
 }
 
-/// A task, and the decisions that it asked for.
+/// A task, the decisions that it asked for, its session, and its runs.
 #[derive(Debug, Serialize)]
 pub struct Details {
     pub task: Task,
     pub decisions: Vec<Decision>,
+    /// The agent session that builds the task, or none if no builder started.
+    pub session: Option<Session>,
+    /// The runs of the session, oldest first.
+    pub runs: Vec<Run>,
 }
 
 /// Which tasks to list.
@@ -277,11 +282,13 @@ fn state(states: States) -> Option<&'static str> {
     }
 }
 
-/// Shows a task.
+/// Shows a task, its decisions, its session, and its runs.
 pub fn show(store: &Store, id: i64) -> Result<Details> {
     Ok(Details {
         task: get_in(store.conn(), id)?,
         decisions: decision::for_task(store, id)?,
+        session: session::get(store, id)?,
+        runs: session::runs(store, id)?,
     })
 }
 
