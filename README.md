@@ -59,7 +59,7 @@ A task can wait for other tasks. The tick takes no step for a task while a task 
 - `fab task wait <id> --after <ids>` makes an open task wait for more tasks, and `fab task unwait <id> --after <ids>` ends waits.
 - A wait can name only a task that exists. The store refuses a wait of a task for itself, and a wait that makes a cycle.
 - `fab task list` and `fab task show` give the waits of each task in `after`, and `waiting` is true for an open task that waits for an open task. The UI shows what each waiting task waits for.
-- A builder orders its subtasks in `$FAB_OUT/tasks.json`: an entry waits for existing tasks with `"after": [<id>, ...]`, and for earlier entries with `"after_entries": [<position>, ...]`, where the first entry is 1. The tick gives each entry the id of the task that it adds. The tick adds no task of a run whose entries wait for a task that does not exist or for an entry that is not earlier, and records the error.
+- A builder orders its subtasks in `$FAB_OUT/tasks.json`: an entry waits for existing tasks with `"after": [<id>, ...]`, and for earlier entries with `"after_entries": [<position>, ...]`, where the first entry is 1. The tick gives each entry the id of the task that it adds. The tick adds no task of a run whose entries wait for a task that does not exist or for an entry that is not earlier, and records the error. A subtask starts at once from the default branch, without the commits of its parent, so the first prompt of a builder, except a builder of an assessment, tells it to make a subtask wait for its task when the subtask builds on or changes the code of that task.
 
 Each wait records an event: `task.added` gives the waits of a new task, and `task.waited` and `task.unwaited` give each change.
 
@@ -99,6 +99,18 @@ fab task done 2
 ```
 
 The event of an edit keeps the old and the new text, and the event of a drop keeps the reason.
+
+The command `fab` reads each record that the UI shows. These commands only read, so they work in a read-only fab too:
+
+```sh
+fab task show 1              # the task, its decisions, its session, and its runs
+fab run list --task 1        # the runs, oldest first: all runs, or the runs of one task
+fab run show 3 --prompt --transcript   # the reason, the times, the exit status, the usage, the report, and the files
+fab decision show 2          # the decision, who asked it, who answered it, and the run before it
+fab events --subject task/1  # the events, oldest first
+```
+
+The session of a task gives the agent session, the pull request, the commit that the builder last got feedback about, and the commit that the tick last asked the owner about. `fab run show` removes the token of the agent from the prompt and the transcript, as the UI does, so it needs the token, as the tick does. A read-only fab needs no token, because the view of a builder has no token.
 
 A builder reads the history of the fab, and cannot change it. Before each run, the tick makes the view of the run: a copy of the store, which the backup API of SQLite makes as one read, and a copy of the runs of all tasks, in `tasks/<task>/runs/<run>`, with the token of the agent removed from the copy of the store and from each file of the runs. The view has no symbolic links, and no output directory of a run that has not ended. The sandbox hides the home of the fab, and shows the view read-only as `$FAB_HOME`, with the command `fab` of the tick on PATH. There, `FAB_READ_ONLY` is set, so `fab` opens the copy read-only, and refuses each command that changes the store, with an error that says that a builder adds tasks and decisions through `$FAB_OUT/tasks.json` and `$FAB_OUT/decision.json`. The run removes its view when it ends. So the view gives a builder no new way to write: the tick adds the tasks and decisions of a builder only from `$FAB_OUT`.
 

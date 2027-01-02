@@ -34,6 +34,14 @@ fn json(out: &str) -> Value {
 fn a_read_only_fab_reads_the_store() {
     let home = tempfile::tempdir().unwrap();
     assert!(fab(home.path(), false, &["task", "add", "--title", "One"]).0);
+    assert!(
+        fab(
+            home.path(),
+            false,
+            &["decision", "ask", "--task", "1", "--question", "Why?"]
+        )
+        .0
+    );
     for args in [
         &["task", "list"][..],
         &["task", "show", "1"],
@@ -43,6 +51,8 @@ fn a_read_only_fab_reads_the_store() {
         &["project", "list"],
         &["project", "show", "fab"],
         &["events"],
+        &["run", "list"],
+        &["decision", "show", "1"],
     ] {
         let (ok, out, err) = fab(home.path(), true, args);
         assert!(ok, "fab {args:?} failed: {err}");
