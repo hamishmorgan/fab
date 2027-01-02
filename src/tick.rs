@@ -43,12 +43,17 @@ pub trait Forge {
 }
 
 /// The result of an update of a pull request.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Update {
     Done,
     /// The default branch conflicts with the branch of the pull request, so the forge did not
     /// update it.
     Conflict,
+    /// The base branch has no commits that the branch of the pull request does not have, so
+    /// the forge did not update it. The compare API can say that the branch is behind after
+    /// the branch has the commits of the base. The tick waits, and does not catch a
+    /// disagreement that does not go away.
+    NotNeeded,
 }
 
 /// What a run of the builder left.
@@ -319,8 +324,13 @@ fn step(
         };
     }
     // GitHub can refuse the update for a conflict before it says that the pull request conflicts.
-    if matches!(step, Step::Update) && forge.update(pr)? == Update::Conflict {
-        step = Step::FixConflict;
+    if matches!(step, Step::Update) {
+        match forge.update(pr)? {
+            Update::Done => {}
+            Update::Conflict => step = Step::FixConflict,
+            // No event: the forge did not update the branch.
+            Update::NotNeeded => step = Step::Wait("update"),
+        }
     }
     match step {
         Step::Merged => {
