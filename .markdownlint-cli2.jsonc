@@ -1,7 +1,7 @@
 {
   "config": {
     "default": true,
-    // Each paragraph and list item is one line.
+    // A line has no length limit.
     "MD013": false
   },
   // Do not lint ignored files, for example the direnv cache.
