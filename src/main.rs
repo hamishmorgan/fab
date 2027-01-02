@@ -96,8 +96,9 @@ enum Command {
         after: Option<i64>,
     },
     /// Show whether the loop runs the tick: the time of the end of the last tick, its error if it
-    /// failed, whether it is older than ten minutes, and until when the tick starts no runs because
-    /// of the usage limit.
+    /// failed, whether it is older than ten minutes, until when the tick starts no runs because of
+    /// the usage limit, and the newest state of each usage limit of the subscription, as the runs
+    /// that ended last read it from the agent.
     Status,
     /// Show the newest state of each usage limit of the subscription, as the runs that ended last
     /// read it from the agent: its window, the part that is used, from 0 to 1, when it resets, in
