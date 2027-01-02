@@ -311,6 +311,24 @@ fn the_help_of_the_tick_names_the_token_of_the_builders() {
 }
 
 #[test]
+fn the_tick_refuses_a_number_of_slots_outside_2_to_4() {
+    let fab = Fab::new();
+    for slots in ["0", "1", "5"] {
+        let err = fab.fails(&["tick", "--repo", "o/r", "--slots", slots]);
+        assert!(err.contains("--slots"), "{err}");
+        assert!(err.contains("2..=4"), "{err}");
+    }
+    let out = fab_command(fab.home.path())
+        .env("FAB_SLOTS", "5")
+        .args(["tick", "--repo", "o/r"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("2..=4"), "{err}");
+}
+
+#[test]
 fn a_routine_has_one_trigger() {
     let fab = Fab::new();
     let every = fab.ok(&["routine", "add", "--title", "Look", "--every", "6h"]);

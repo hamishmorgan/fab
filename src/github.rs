@@ -181,9 +181,10 @@ impl Forge for GitHub {
     }
 
     fn push(&self, run: &Run, branch: &str) -> Result<Option<String>> {
-        let Some(bundle) = crate::sandbox::bundle(&self.layout.out(run.task, run.id))? else {
+        let bundle = self.layout.bundle(run.task);
+        if !crate::sandbox::bundle(&self.layout.out(run.task, run.id), &bundle)? {
             return Ok(None);
-        };
+        }
         let mirror = self.layout.mirror();
         // A bundle is data: fetching it runs nothing from the clone of the builder.
         git(
@@ -721,6 +722,16 @@ mod tests {
         assert!(
             !layout.mirror().join("FETCH_HEAD").exists(),
             "the mirror fetched nothing"
+        );
+        // A regular file: git fetches the copy that the push made. The mirror has no remote, so
+        // the push fails after the fetch.
+        std::fs::remove_file(&bundle).unwrap();
+        std::fs::copy(&host, &bundle).unwrap();
+        assert!(forge.push(&run, "task/7").is_err(), "no remote");
+        assert!(layout.mirror().join("FETCH_HEAD").exists(), "the fetch");
+        assert_eq!(
+            std::fs::read(layout.bundle(7)).unwrap(),
+            std::fs::read(&host).unwrap()
         );
     }
 
