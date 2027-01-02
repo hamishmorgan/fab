@@ -165,7 +165,11 @@ impl Runner for Sandbox {
         let flag = if resume { "--resume" } else { "--session-id" };
 
         // The environment is new, and the token is only in it: arguments are visible to all users.
-        let mut command = launcher(run, user_manager_of_host().as_ref());
+        let mut command = launcher(
+            run,
+            user_manager_of_host().as_ref(),
+            &self.new_session()?[..8],
+        );
         command
             .env("RUN", &dir)
             .env("PATH", &path)
@@ -352,12 +356,11 @@ fn user_manager(
     })
 }
 
-/// The command that starts the program in its arguments as a run, with a new environment.
-/// `setsid -f` starts the run in its own session, and returns, so the run lives on after the
-/// tick ends. A stop of the service of the tick ends each process in the cgroup of the service,
-/// so with a user manager, the run also gets a scope of its own, `fab-run-<task>-<run>`. The run
-/// does not get the variables that find the user manager.
-fn launcher(run: &Run, manager: Option<&UserManager>) -> Command {
+/// The command that starts the program in its arguments as a run, with a new environment, with
+/// `setsid -f`, and with a user manager in the scope `fab-run-<task>-<run>-<unique>`. Two fabs on
+/// one host, or two tests, can start runs with the same task and run id, so `unique` makes the
+/// name of the scope new. The run does not get the variables that find the user manager.
+fn launcher(run: &Run, manager: Option<&UserManager>, unique: &str) -> Command {
     let Some(manager) = manager else {
         let mut command = Command::new("setsid");
         command.env_clear().arg("-f");
@@ -372,7 +375,7 @@ fn launcher(run: &Run, manager: Option<&UserManager>) -> Command {
     }
     command
         .args(["--user", "--scope", "--quiet", "--collect", "--unit"])
-        .arg(format!("fab-run-{}-{}", run.task, run.id))
+        .arg(format!("fab-run-{}-{}-{unique}", run.task, run.id))
         .args(["--", "env", "-u", "XDG_RUNTIME_DIR", "-u"])
         .arg("DBUS_SESSION_BUS_ADDRESS")
         .args(["setsid", "-f"]);
@@ -833,8 +836,6 @@ mod tests {
             .collect()
     }
 
-    /// A stop of the service of the tick ends each process of its cgroup. A run in a scope of its
-    /// own lives on.
     #[test]
     fn a_run_starts_in_its_own_scope_when_the_host_has_a_user_manager() {
         let manager = UserManager {
@@ -842,7 +843,7 @@ mod tests {
             runtime_dir: PathBuf::from("/run/user/1000"),
             bus: Some("unix:path=/run/user/1000/bus".into()),
         };
-        let command = launcher(&run(3), Some(&manager));
+        let command = launcher(&run(3), Some(&manager), "0a1b2c3d");
         assert_eq!(
             words(&command),
             [
@@ -852,7 +853,7 @@ mod tests {
                 "--quiet",
                 "--collect",
                 "--unit",
-                "fab-run-7-3",
+                "fab-run-7-3-0a1b2c3d",
                 "--",
                 "env",
                 "-u",
@@ -870,8 +871,16 @@ mod tests {
             "DBUS_SESSION_BUS_ADDRESS".as_ref(),
             Some("unix:path=/run/user/1000/bus".as_ref())
         )));
-        assert_eq!(words(&launcher(&run(3), None)), ["setsid", "-f"]);
-        assert!(launcher(&run(3), None).get_envs().next().is_none());
+        assert_eq!(
+            words(&launcher(&run(3), None, "0a1b2c3d")),
+            ["setsid", "-f"]
+        );
+        assert!(
+            launcher(&run(3), None, "0a1b2c3d")
+                .get_envs()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1108,8 +1117,7 @@ echo '{"type":"result","result":"Looked."}'
             user_manager_of_host().is_some(),
             "the host has no systemd user manager"
         );
-        // A run id that no other run on the host has, so that the name of its scope is new.
-        let run = run(i64::from(std::process::id()));
+        let run = run(1);
         sandbox.start(&run, "an-id", false, "Wait.").unwrap();
         let pid = sandbox.layout.run(7, run.id).join("pid");
         while std::fs::read_to_string(&pid).map_or(true, |pid| !pid.ends_with('\n')) {
@@ -1122,7 +1130,8 @@ echo '{"type":"result","result":"Looked."}'
         assert!(
             cgroup
                 .trim_end()
-                .ends_with(&format!("/fab-run-7-{}.scope", run.id)),
+                .rsplit_once("/fab-run-7-1-")
+                .is_some_and(|(_, unit)| unit.ends_with(".scope")),
             "{cgroup}"
         );
     }
