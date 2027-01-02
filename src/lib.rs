@@ -14,6 +14,7 @@ pub mod layout;
 pub mod limits;
 pub mod objective;
 pub mod owner;
+pub mod pace;
 pub mod pr_state;
 pub mod project;
 pub mod routine;
